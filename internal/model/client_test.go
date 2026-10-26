@@ -70,7 +70,7 @@ func TestBuildRequestIncludesAllActualImageData(t *testing.T) {
 		id := []string{"image_001", "image_002"}[index]
 		input.Images = append(input.Images, domain.Image{ID: id, MIME: "image/png", DataURL: "data:image/png;base64," + base64.StdEncoding.EncodeToString(data.Bytes())})
 	}
-	request, err := buildRequest(input, "configured-model")
+	request, err := buildRequest(input, "configured-model", true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,13 +97,32 @@ func TestBuildRequestIncludesAllActualImageData(t *testing.T) {
 func TestBuildRequestRejectsIncompleteArticle(t *testing.T) {
 	input := textArticle()
 	input.Blocks = append(input.Blocks, input.Blocks[0])
-	if _, err := buildRequest(input, "configured-model"); err == nil {
+	if _, err := buildRequest(input, "configured-model", true); err == nil {
 		t.Fatal("重复引用片段必须被拒绝")
 	}
 	input = textArticle()
 	input.Images = []domain.Image{{ID: "image_001", MIME: "image/png"}}
-	if _, err := buildRequest(input, "configured-model"); err == nil {
+	if _, err := buildRequest(input, "configured-model", true); err == nil {
 		t.Fatal("缺少实际图片数据必须被拒绝")
+	}
+}
+
+func TestBuildRequestSkipsImagesWhenDisabled(t *testing.T) {
+	input := textArticle()
+	input.Images = append(input.Images, domain.Image{ID: "image_001", MIME: "image/png", DataURL: "data:image/png;base64,AAAA"})
+	request, err := buildRequest(input, "configured-model", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(encoded, []byte(`"type":"image_url"`)) || bytes.Contains(encoded, []byte(input.Images[0].DataURL)) {
+		t.Fatal("未勾选图片分析时不得发送图片数据")
+	}
+	if !bytes.Contains(encoded, []byte(input.Blocks[0].Text)) {
+		t.Fatal("正文文本必须完整发送")
 	}
 }
 
@@ -192,7 +211,7 @@ func TestAnalyzeLiveService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	analysis, err := client.Analyze(t.Context(), input)
+	analysis, err := client.Analyze(t.Context(), input, true)
 	if err != nil {
 		t.Fatal(err)
 	}

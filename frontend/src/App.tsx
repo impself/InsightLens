@@ -157,6 +157,8 @@ export default function App() {
   const [query, setQuery] = useState("");
   const [entry, setEntry] = useState<Entry | null>(null);
   const [url, setURL] = useState("");
+  // 是否连同图片一起交给模型分析；默认关闭，纯文本分析更快
+  const [includeImages, setIncludeImages] = useState(false);
   const [tab, setTab] = useState<ReaderTab>("analysis");
   const [task, setTask] = useState<Task>(null);
   const [progress, setProgress] = useState<Progress | null>(null);
@@ -288,7 +290,7 @@ export default function App() {
         return;
       }
       setTask("analyzing");
-      const result = await Library.analyze(saved.article.id);
+      const result = await Library.analyze(saved.article.id, includeImages);
       setEntry(result);
       setTab("analysis");
       await refreshHistory();
@@ -323,7 +325,7 @@ export default function App() {
         setAnalysisError(missingConfiguration(settings));
         return;
       }
-      const result = await Library.analyze(entry.article.id);
+      const result = await Library.analyze(entry.article.id, includeImages);
       setEntry(result);
       setTab("analysis");
       await refreshHistory();
@@ -458,7 +460,7 @@ export default function App() {
               <label className="url-input"><Link size={18} aria-hidden="true" /><input ref={inputRef} data-testid="article-url" aria-label="微信公众号文章链接" value={url} onChange={(event) => setURL(event.target.value)} placeholder="粘贴微信公众号文章链接" disabled={busy} autoComplete="off" spellCheck={false} /></label>
               <button className="primary-button" data-testid="import-article" type="submit" disabled={!url.trim() || interactionLocked}>{busy ? <LoaderCircle size={15} className="spinning" /> : <ArrowDownToLine size={16} />}{busy ? task === "importing" ? "正在导入" : "正在分析" : configuration?.ready ? "导入并分析" : "导入文章"}</button>
             </form>
-            <div className="import-helper"><span>保存正文与图片，分析技术方法与阅读价值</span><span>远程 API 默认不进行联网核查</span></div>
+            <div className="import-helper"><label className="image-toggle"><input type="checkbox" checked={includeImages} onChange={(event) => setIncludeImages(event.target.checked)} data-testid="include-images" /><span>分析图片（更慢）</span></label><span>保存正文与图片，分析技术方法与阅读价值</span><span>远程 API 默认不进行联网核查</span></div>
             {importError && <div className="error-message" role="alert" data-testid="import-error"><span>{importError}</span><button className="icon-button" aria-label="关闭导入错误" onClick={() => setImportError("")}><X size={14} /></button></div>}
             {busy && <div className="task-progress" role="status"><LoaderCircle size={15} className="spinning" /><span>{canceling ? "正在取消当前任务…" : progress?.message || (task === "importing" ? "正在获取文章正文与图片…" : "正在分析文章内容…")}</span><button className="text-button" data-testid="cancel-task" onClick={() => void cancelTask()} disabled={canceling}><X size={13} />取消</button></div>}
             {taskNotice && <div className="task-notice" role="status" data-testid="task-notice"><Check size={14} />{taskNotice}</div>}

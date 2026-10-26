@@ -113,10 +113,10 @@ func New(client *http.Client, baseURL, apiKey, modelName string) (*Client, error
 	return &Client{httpClient: client, endpoint: parsed.String(), apiKey: apiKey, modelName: strings.TrimSpace(modelName)}, nil
 }
 
-// Analyze 把整篇文章（正文 JSON + 逐张图片）发给模型，解析并校验报告。
+// Analyze 把文章发给模型并解析校验报告；includeImages 决定是否附带图片分片。
 // 模型拒绝、输出截断、格式不符、引用失配，任何一步不过都不保存。
-func (c *Client) Analyze(ctx context.Context, article domain.Article) (domain.Analysis, error) {
-	payload, err := buildRequest(article, c.modelName)
+func (c *Client) Analyze(ctx context.Context, article domain.Article, includeImages bool) (domain.Analysis, error) {
+	payload, err := buildRequest(article, c.modelName, includeImages)
 	if err != nil {
 		return domain.Analysis{}, err
 	}
@@ -175,6 +175,10 @@ func (c *Client) Analyze(ctx context.Context, article domain.Article) (domain.An
 	if err != nil {
 		return domain.Analysis{}, err
 	}
+	analyzedImages := 0
+	if includeImages {
+		analyzedImages = len(article.Images)
+	}
 	return domain.Analysis{
 		ID:             uuid.New().String(),
 		ArticleID:      article.ID,
@@ -183,16 +187,16 @@ func (c *Client) Analyze(ctx context.Context, article domain.Article) (domain.An
 		ReadingVerdict: result.ReadingVerdict,
 		Reason:         result.Reason,
 		Evidence:       result.Evidence,
-		ImagesAnalyzed: len(article.Images),
+		ImagesAnalyzed: analyzedImages,
 		ModelName:      c.modelName,
 		CreatedAt:      time.Now().UTC().Format(time.RFC3339),
 	}, nil
 }
 
-// buildRequest 组装图文请求：先确认正文片段 ID 无重复，
-// 正文整体作为 JSON 文本发送，每张图片前附一条标注 image ID 的说明，
-// 让模型的 evidence 引用与本地编号对齐。
-func buildRequest(article domain.Article, modelName string) (chatRequest, error) {
+// buildRequest 组装请求：先确认正文片段 ID 无重复，正文整体作为 JSON 文本发送。
+// includeImages 为 true 时每张图片前附一条标注 image ID 的说明，让 evidence 引用与本地编号对齐；
+// 为 false 时完全跳过图片分片，纯文本快速分析。
+func buildRequest(article domain.Article, modelName string, includeImages bool) (chatRequest, error) {
 	if article.ID == "" || article.ContentHash == "" || strings.TrimSpace(article.Markdown) == "" || len(article.Blocks) == 0 {
 		return chatRequest{}, fmt.Errorf("文章缺少正文、版本或可引用内容，无法分析")
 	}
@@ -218,20 +222,22 @@ func buildRequest(article domain.Article, modelName string) (chatRequest, error)
 	}
 	parts := make([]contentPart, 0, 1+2*len(article.Images))
 	parts = append(parts, contentPart{Type: "text", Text: string(text)})
-	imageIDs := make(map[string]struct{}, len(article.Images))
-	for _, img := range article.Images {
-		// 图片必须是导入阶段验证过的：DataURL 前缀与声明的 MIME 一致
-		if img.ID == "" || img.MIME == "" || !strings.HasPrefix(img.DataURL, "data:"+img.MIME+";base64,") {
-			return chatRequest{}, fmt.Errorf("文章图片缺少已经验证的图像数据")
+	if includeImages {
+		imageIDs := make(map[string]struct{}, len(article.Images))
+		for _, img := range article.Images {
+			// 图片必须是导入阶段验证过的：DataURL 前缀与声明的 MIME 一致
+			if img.ID == "" || img.MIME == "" || !strings.HasPrefix(img.DataURL, "data:"+img.MIME+";base64,") {
+				return chatRequest{}, fmt.Errorf("文章图片缺少已经验证的图像数据")
+			}
+			if _, exists := imageIDs[img.ID]; exists {
+				return chatRequest{}, fmt.Errorf("文章包含重复的图片 ID")
+			}
+			imageIDs[img.ID] = struct{}{}
+			parts = append(parts,
+				contentPart{Type: "text", Text: fmt.Sprintf("原文图片 %s；alt：%s", img.ID, img.Alt)},
+				contentPart{Type: "image_url", ImageURL: &imagePart{URL: img.DataURL, Detail: "auto"}},
+			)
 		}
-		if _, exists := imageIDs[img.ID]; exists {
-			return chatRequest{}, fmt.Errorf("文章包含重复的图片 ID")
-		}
-		imageIDs[img.ID] = struct{}{}
-		parts = append(parts,
-			contentPart{Type: "text", Text: fmt.Sprintf("原文图片 %s；alt：%s", img.ID, img.Alt)},
-			contentPart{Type: "image_url", ImageURL: &imagePart{URL: img.DataURL, Detail: "auto"}},
-		)
 	}
 	request := chatRequest{
 		Model: modelName,

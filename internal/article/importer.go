@@ -235,8 +235,9 @@ func canonicalSourceURL(sourceURL string) (string, error) {
 }
 
 // importImages 逐张下载正文图片并替换为本地引用。
-// 全部成功才返回：任何一张失败，整个导入作废。
-// 成功后 img 的 src 改写成 insightlens-image:<id> 占位符，
+// 下载或超限失败终止整个导入；格式校验失败（动图、不支持格式、损坏）只跳过该图，
+// 被跳过的图片保留原链接，前端显示「图片未保存在本地」占位。
+// 成功的 img 的 src 改写成 insightlens-image:<id> 占位符，
 // 前端渲染时再映射回内嵌 DataURL。
 func (i *Importer) importImages(ctx context.Context, body *goquery.Selection, sourceURL string) ([]domain.Image, error) {
 	selections := body.Find("img")
@@ -265,7 +266,9 @@ func (i *Importer) importImages(ctx context.Context, body *goquery.Selection, so
 		}
 		mimeType, err := decodeImage(data, i.limits.MaxImagePixels)
 		if err != nil {
-			return nil, fmt.Errorf("第 %d 张图片验证失败：%w", index+1, err)
+			// 格式无法参与图文分析（动图、不支持格式、损坏）：跳过该图、不阻断导入，
+			// 这样纯文字分析不受影响。下载与超限失败仍然终止导入。
+			continue
 		}
 		// 解码验证通过才计入总量，失败时不吞掉额度
 		total += len(data)

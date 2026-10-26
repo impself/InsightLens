@@ -86,9 +86,9 @@ func (l *Library) Import(ctx context.Context, sourceURL string) (domain.Entry, e
 	return l.store.Get(taskCtx, id)
 }
 
-// Analyze 调用远程模型分析已保存文章并落库；配置缺失直接报错。
-// 模型请求失败时文章仍在本地，修正配置后可重新分析。
-func (l *Library) Analyze(ctx context.Context, articleID string) (domain.Entry, error) {
+// Analyze 调用远程模型分析已保存文章并落库；includeImages 控制是否附带图片。
+// 配置缺失直接报错。模型请求失败时文章仍在本地，修正配置后可重新分析。
+func (l *Library) Analyze(ctx context.Context, articleID string, includeImages bool) (domain.Entry, error) {
 	settings, err := config.Load(l.envPath)
 	if err != nil {
 		return domain.Entry{}, err
@@ -109,8 +109,12 @@ func (l *Library) Analyze(ctx context.Context, articleID string) (domain.Entry, 
 	if err != nil {
 		return domain.Entry{}, err
 	}
-	l.emit("analyzing", fmt.Sprintf("正在分析正文与 %d 张图片", len(entry.Article.Images)), articleID)
-	analysis, err := client.Analyze(taskCtx, entry.Article)
+	stageMessage := "正在分析正文"
+	if includeImages {
+		stageMessage = fmt.Sprintf("正在分析正文与 %d 张图片", len(entry.Article.Images))
+	}
+	l.emit("analyzing", stageMessage, articleID)
+	analysis, err := client.Analyze(taskCtx, entry.Article, includeImages)
 	if err != nil {
 		return domain.Entry{}, err
 	}
