@@ -60,8 +60,9 @@ type Analysis struct {
 
 // Entry 是文章及其全部历史分析，分析按时间倒序（最新在前）。
 type Entry struct {
-	Article  Article    `json:"article"`
-	Analyses []Analysis `json:"analyses"`
+	Article   Article    `json:"article"`
+	Analyses  []Analysis `json:"analyses"`
+	Favorited bool       `json:"favorited"`
 }
 
 // HistoryItem 是侧栏列表的摘要行；ReadingVerdict/Reason 取最近一次分析。
@@ -75,22 +76,42 @@ type HistoryItem struct {
 	Reason         string `json:"reason"`
 	ImageCount     int    `json:"imageCount"`
 	AnalysisCount  int    `json:"analysisCount"`
+	Favorited      bool   `json:"favorited"`
+	FavoritedAt    string `json:"favoritedAt"`
 }
 
 // Configuration 是回传给前端的配置状态，刻意不包含 API key。
 type Configuration struct {
-	Ready      bool     `json:"ready"`
-	Missing    []string `json:"missing"`
-	BaseURL    string   `json:"baseUrl"`
-	ModelName  string   `json:"modelName"`
-	DataDir    string   `json:"dataDir"`
-	MaxImages  int      `json:"maxImages"`
-	AppVersion string   `json:"appVersion"`
+	Ready                 bool     `json:"ready"`
+	Missing               []string `json:"missing"`
+	BaseURL               string   `json:"baseUrl"`
+	ModelName             string   `json:"modelName"`
+	DataDir               string   `json:"dataDir"`
+	MaxImages             int      `json:"maxImages"`
+	MaxConcurrentImports  int      `json:"maxConcurrentImports"`
+	MaxConcurrentAnalyses int      `json:"maxConcurrentAnalyses"`
+	AppVersion            string   `json:"appVersion"`
 }
 
-// Progress 是任务进度事件，经 analysis:progress 推送到前端。
-type Progress struct {
+// Task 是后台任务的当前状态；Seq 用于识别较早的状态通知。
+type Task struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`
+	SourceURL string `json:"sourceUrl"`
+	Title     string `json:"title"`
 	Stage     string `json:"stage"`
 	Message   string `json:"message"`
 	ArticleID string `json:"articleId"`
+	Error     string `json:"error"`
+	Seq       int    `json:"seq"`
+}
+
+// StreamEvent 是分析过程的流式增量（当前为模型思考片段），经 analysis:stream 推送到前端。
+// TaskID 区分并发任务，Seq 在一次任务内递增。
+type StreamEvent struct {
+	TaskID    string `json:"taskId"`
+	Seq       int    `json:"seq"`
+	ArticleID string `json:"articleId"`
+	Kind      string `json:"kind"` // reasoning：模型思考增量
+	Delta     string `json:"delta"`
 }

@@ -5,12 +5,16 @@ import {
   ArrowLeft,
   ArrowUpRight,
   BookOpen,
+  Bookmark,
+  BookmarkCheck,
+  BrainCircuit,
   Check,
   ChevronDown,
   ChevronRight,
   Copy,
   FileText,
   Image,
+  House,
   Link,
   LoaderCircle,
   Plus,
@@ -26,10 +30,13 @@ import {
 import Markdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Library } from "./library";
-import type { Analysis, Article, Configuration, Entry, HistoryItem, Progress } from "./library";
+import type { Analysis, Article, Configuration, Entry, HistoryItem } from "./library";
+import { TaskList } from "./TaskList";
+import { LibraryHome } from "./LibraryHome";
+import { taskFinished, useTasks } from "./useTasks";
 
 type ReaderTab = "analysis" | "original";
-type Task = "importing" | "analyzing" | null;
+type WorkspaceView = "home" | "reader" | "import";
 
 const dateFormatter = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit" });
 
@@ -64,11 +71,6 @@ function verdictLabel(verdict: string): string {
 function verdictClass(verdict: string): string {
   const label = verdictLabel(verdict);
   return label === "精读" ? "deep" : label === "略读" ? "skim" : "skip";
-}
-
-/** 生成配置缺项的提示文案 */
-function missingConfiguration(configuration: Configuration): string {
-  return `AI 分析尚未配置：缺少 ${configuration.missing.join("、")}。请在 .env 中填写对应设置，然后重新读取配置。`;
 }
 
 /**
@@ -141,6 +143,7 @@ function ModelConfiguration({
         <div className="configuration-row"><span>模型</span><strong>{configuration?.modelName || "尚未设置"}</strong></div>
         <div className="configuration-row"><span>服务地址</span><code>{configuration?.baseUrl || "尚未设置"}</code></div>
         <div className="configuration-row"><span>图片分析上限</span><strong>{configuration ? `${configuration.maxImages} 张 / 篇` : "读取中"}</strong></div>
+        <div className="configuration-row"><span>同时执行上限</span><strong>{configuration ? `导入 ${configuration.maxConcurrentImports} 篇 / 分析 ${configuration.maxConcurrentAnalyses} 篇` : "读取中"}</strong></div>
         <div className="configuration-row"><span>本地资料目录</span><code>{configuration?.dataDir || "读取中"}</code></div>
         {configuration && !configuration.ready && <p className="configuration-help">请在 .env 中填写：<code>{configuration.missing.join("、")}</code></p>}
         <button className="text-button" onClick={onRefresh} disabled={refreshing} data-testid="refresh-configuration">
@@ -156,57 +159,57 @@ export default function App() {
   const [history, setHistory] = useState<HistoryItem[]>([]);
   const [query, setQuery] = useState("");
   const [entry, setEntry] = useState<Entry | null>(null);
+  const [workspaceView, setWorkspaceView] = useState<WorkspaceView>("home");
   const [url, setURL] = useState("");
   // 是否连同图片一起交给模型分析；默认关闭，纯文本分析更快
   const [includeImages, setIncludeImages] = useState(false);
   const [tab, setTab] = useState<ReaderTab>("analysis");
-  const [task, setTask] = useState<Task>(null);
-  const [progress, setProgress] = useState<Progress | null>(null);
   const [appError, setAppError] = useState("");
-  const [importError, setImportError] = useState("");
-  const [analysisError, setAnalysisError] = useState("");
   const [actionError, setActionError] = useState("");
-  const [taskNotice, setTaskNotice] = useState("");
   const [loading, setLoading] = useState(true);
   const [opening, setOpening] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [favoriting, setFavoriting] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [copied, setCopied] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
   const [selectedBlock, setSelectedBlock] = useState<string | null>(null);
   const [mobileHistory, setMobileHistory] = useState(false);
-  const [canceling, setCanceling] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const reasoningRef = useRef<HTMLDivElement>(null);
+  const followReasoning = useRef(true);
   const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // 标记用户已请求取消：任务中断时据此区分「已取消」和「失败」
-  const cancellationRequested = useRef(false);
+  const selection = useRef({ articleID: "", taskID: "" });
+  const viewVersion = useRef(0);
+  const entryRequest = useRef(0);
+  const historyRequest = useRef(0);
+  const mounted = useRef(true);
+  const synchronizedTasks = useRef(new Set<string>());
+  const background = useTasks(setAppError);
   const analysis = newestAnalysis(entry);
-  const busy = task !== null;
-  // 与后端单任务槽对应：任务进行中锁住导入、打开、删除等入口
-  const interactionLocked = busy || opening || deleting || loading;
+  const articleTasks = background.tasks.filter((task) => task.articleId && task.articleId === entry?.article.id);
+  const currentTask = articleTasks.find((task) => !taskFinished(task)) ?? articleTasks.at(-1);
+  const busy = currentTask !== undefined && !taskFinished(currentTask);
+  const reasoning = busy ? currentTask.reasoning : "";
+  const interactionLocked = opening || deleting || loading || favoriting;
   const visibleHistory = history.filter((item) => `${item.title} ${item.author} ${item.reason}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
 
-  // 启动：订阅进度事件，加载配置、历史和最近一篇文章
+  // 启动时读取资料；后台任务由 useTasks 独立订阅。
   useEffect(() => {
+    mounted.current = true;
     if (!Library.isAvailable()) {
       setAppError("请通过 InsightLens 桌面应用打开阅读馆，当前页面尚未连接本地服务。");
       setLoading(false);
       return;
     }
     let active = true;
-    const unsubscribe = Library.onProgress((event) => {
-      if (active) setProgress(event);
-    });
     async function load() {
       try {
+        const historyVersion = ++historyRequest.current;
         const [settings, items] = await Promise.all([Library.configuration(), Library.list("")]);
         if (!active) return;
         setConfiguration(settings);
-        setHistory(items ?? []);
-        if (items?.length) {
-          const latestEntry = await Library.get(items[0].id);
-          if (active) setEntry(latestEntry);
-        }
+        if (historyVersion === historyRequest.current) setHistory(items ?? []);
       } catch (error) {
         if (active) setAppError(errorMessage(error));
       } finally {
@@ -216,10 +219,49 @@ export default function App() {
     void load();
     return () => {
       active = false;
-      unsubscribe();
+      mounted.current = false;
       if (copyTimer.current) clearTimeout(copyTimer.current);
     };
   }, []);
+
+  // 原文保存或任务结束时更新资料；结果只有在仍选中对应文章时才更新阅读区域。
+  useEffect(() => {
+    if (opening || favoriting) return;
+    for (const task of background.tasks) {
+      if (!task.articleId) continue;
+      const revision = `${task.id}:${taskFinished(task) ? task.stage : "saved"}`;
+      if (synchronizedTasks.current.has(revision)) continue;
+      synchronizedTasks.current.add(revision);
+      void (async () => {
+        await refreshHistory();
+        if (selection.current.taskID !== task.id && selection.current.articleID !== task.articleId) return;
+        const view = viewVersion.current;
+        const request = ++entryRequest.current;
+        const saved = await Library.get(task.articleId);
+        if (!mounted.current || view !== viewVersion.current || request !== entryRequest.current) return;
+        const requested = selection.current.taskID === task.id;
+        if (!requested && selection.current.articleID !== task.articleId) return;
+        const changedArticle = selection.current.articleID !== saved.article.id;
+        selection.current.articleID = saved.article.id;
+        setEntry(saved);
+        setWorkspaceView("reader");
+        if (requested && task.stage === "completed" && saved.analyses?.length) setTab("analysis");
+        else if (requested && changedArticle) setTab("original");
+      })().catch((error: unknown) => {
+        if (mounted.current) setAppError(errorMessage(error));
+      });
+    }
+  }, [background.tasks, opening, favoriting]);
+
+  useEffect(() => {
+    followReasoning.current = true;
+  }, [currentTask?.id]);
+
+  // 用户在底部时跟随增量，向上阅读期间保留当前位置。
+  useEffect(() => {
+    const element = reasoningRef.current;
+    if (element && followReasoning.current) element.scrollTop = element.scrollHeight;
+  }, [reasoning, currentTask?.id]);
 
   // 切到原文页签时滚动到被引用片段，尊重系统「减少动效」设置
   useEffect(() => {
@@ -232,7 +274,9 @@ export default function App() {
   }, [tab, selectedBlock]);
 
   async function refreshHistory() {
-    setHistory((await Library.list("")) ?? []);
+    const request = ++historyRequest.current;
+    const items = await Library.list("");
+    if (mounted.current && request === historyRequest.current) setHistory(items ?? []);
   }
 
   async function refreshConfiguration() {
@@ -241,7 +285,6 @@ export default function App() {
     try {
       const settings = await Library.configuration();
       setConfiguration(settings);
-      if (settings.ready) setAnalysisError("");
     } catch (error) {
       setActionError(errorMessage(error));
     } finally {
@@ -249,110 +292,46 @@ export default function App() {
     }
   }
 
-  /**
-   * 导入文章，保存成功且配置齐全时自动接着分析。
-   * 导入和分析是两个独立步骤：中途取消或分析失败，原文都保留在本地。
-   */
-  async function importArticle(event: FormEvent<HTMLFormElement>) {
+  /** 提交后台导入任务；其余任务继续运行。 */
+  function importArticle(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!url.trim() || interactionLocked) return;
-    cancellationRequested.current = false;
-    setImportError("");
-    setAnalysisError("");
     setActionError("");
-    setTaskNotice("");
-    setProgress(null);
-    setTask("importing");
     setDeleteConfirm(false);
     setSelectedBlock(null);
-    let imported = false;
-    try {
-      const saved = await Library.import(url.trim());
-      imported = true;
-      setEntry(saved);
-      setTab("original");
-      setMobileHistory(false);
-      setQuery("");
-      setCopied(false);
-      await refreshHistory();
-      if (cancellationRequested.current) {
-        setTaskNotice("已取消后续分析，文章原文已保存在本地。");
-        return;
-      }
-      const settings = await Library.configuration();
-      setConfiguration(settings);
-      if (cancellationRequested.current) {
-        setTaskNotice("已取消后续分析，文章原文已保存在本地。");
-        return;
-      }
-      if (!settings.ready) {
-        setAnalysisError(missingConfiguration(settings));
-        return;
-      }
-      setTask("analyzing");
-      const result = await Library.analyze(saved.article.id, includeImages);
-      setEntry(result);
-      setTab("analysis");
-      await refreshHistory();
-    } catch (error) {
-      if (cancellationRequested.current) setTaskNotice(imported ? "已取消当前分析，文章原文已保存在本地。" : "已取消当前导入。");
-      else if (imported) setAnalysisError(errorMessage(error));
-      else setImportError(errorMessage(error));
-    } finally {
-      setTask(null);
-      setCanceling(false);
-      setProgress(null);
-    }
+    viewVersion.current++;
+    selection.current = { articleID: "", taskID: background.submitImport(url.trim(), includeImages) };
+    setEntry(null);
+    setWorkspaceView("import");
+    setURL("");
+    setMobileHistory(false);
+    setQuery("");
+    setCopied(false);
   }
 
-  /** 分析（或重新分析）当前文章，调用前先重新读取配置 */
-  async function analyzeArticle() {
-    if (!entry || interactionLocked) return;
-    cancellationRequested.current = false;
-    setTask("analyzing");
-    setProgress(null);
-    setAnalysisError("");
+  /** 当前文章拥有独立分析任务，其他文章可以继续导入和阅读。 */
+  function analyzeArticle() {
+    if (!entry || interactionLocked || busy) return;
     setActionError("");
-    setTaskNotice("");
-    try {
-      const settings = await Library.configuration();
-      setConfiguration(settings);
-      if (cancellationRequested.current) {
-        setTaskNotice("已取消当前分析，文章原文已保存在本地。");
-        return;
-      }
-      if (!settings.ready) {
-        setAnalysisError(missingConfiguration(settings));
-        return;
-      }
-      const result = await Library.analyze(entry.article.id, includeImages);
-      setEntry(result);
-      setTab("analysis");
-      await refreshHistory();
-    } catch (error) {
-      if (cancellationRequested.current) setTaskNotice("已取消当前分析，文章原文已保存在本地。");
-      else setAnalysisError(errorMessage(error));
-    } finally {
-      setTask(null);
-      setCanceling(false);
-      setProgress(null);
-    }
+    selection.current.taskID = background.submitAnalysis(entry.article, includeImages);
   }
 
   /** 打开历史文章：有分析先看分析页，否则停留在原文 */
   async function openEntry(id: string) {
     if (interactionLocked) return;
+    const view = ++viewVersion.current;
+    const request = ++entryRequest.current;
+    selection.current = { articleID: id, taskID: "" };
     setOpening(true);
     setActionError("");
-    setTaskNotice("");
     setCopied(false);
-    setAnalysisError("");
-    setImportError("");
     setSelectedBlock(null);
     setDeleteConfirm(false);
     try {
       const saved = await Library.get(id);
+      if (view !== viewVersion.current || request !== entryRequest.current) return;
       setEntry(saved);
+      setWorkspaceView("reader");
       setTab(saved.analyses?.length ? "analysis" : "original");
       setMobileHistory(false);
     } catch (error) {
@@ -362,15 +341,32 @@ export default function App() {
     }
   }
 
-  /** 请求后端取消当前任务，界面按 cancellationRequested 显示取消提示 */
-  async function cancelTask() {
-    cancellationRequested.current = true;
-    setCanceling(true);
+  async function cancelTask(taskID: string) {
     try {
-      await Library.cancel();
+      await background.cancel(taskID);
     } catch (error) {
       setActionError(errorMessage(error));
-      setCanceling(false);
+    }
+  }
+
+  async function setFavorite(id: string, favorited: boolean) {
+    if (interactionLocked) return;
+    setFavoriting(true);
+    setActionError("");
+    // 收藏保存完成前，已经发出的文章读取结果不再更新当前文章。
+    entryRequest.current++;
+    try {
+      await Library.setFavorite(id, favorited);
+      if (selection.current.articleID === id) {
+        const request = ++entryRequest.current;
+        const saved = await Library.get(id);
+        if (mounted.current && request === entryRequest.current && selection.current.articleID === id) setEntry(saved);
+      }
+      await refreshHistory();
+    } catch (error) {
+      setActionError(errorMessage(error));
+    } finally {
+      setFavoriting(false);
     }
   }
 
@@ -397,13 +393,15 @@ export default function App() {
   }
 
   async function deleteEntry() {
-    if (!entry || interactionLocked) return;
+    if (!entry || interactionLocked || busy) return;
     setDeleting(true);
     try {
       await Library.delete(entry.article.id);
       setEntry(null);
+      setWorkspaceView("home");
+      selection.current = { articleID: "", taskID: "" };
+      viewVersion.current++;
       setDeleteConfirm(false);
-      setAnalysisError("");
       await refreshHistory();
     } catch (error) {
       setActionError(errorMessage(error));
@@ -414,11 +412,11 @@ export default function App() {
 
   function newArticle() {
     if (interactionLocked) return;
+    viewVersion.current++;
+    selection.current = { articleID: "", taskID: "" };
     setEntry(null);
-    setImportError("");
-    setAnalysisError("");
+    setWorkspaceView("import");
     setActionError("");
-    setTaskNotice("");
     setCopied(false);
     setDeleteConfirm(false);
     setURL("");
@@ -426,16 +424,37 @@ export default function App() {
     inputRef.current?.focus();
   }
 
+  function goHome() {
+    if (interactionLocked) return;
+    viewVersion.current++;
+    entryRequest.current++;
+    selection.current = { articleID: "", taskID: "" };
+    setEntry(null);
+    setWorkspaceView("home");
+    setActionError("");
+    setCopied(false);
+    setSelectedBlock(null);
+    setDeleteConfirm(false);
+    setMobileHistory(false);
+  }
+
   /** 点击报告引用：切到原文页签并高亮对应片段 */
   function viewReference(blockId: string) {
+    selection.current.taskID = "";
     setSelectedBlock(blockId);
     setTab("original");
+  }
+
+  function selectTab(value: ReaderTab) {
+    selection.current.taskID = "";
+    setTab(value);
   }
 
   return (
     <div className={`app-shell ${mobileHistory ? "history-visible" : ""}`}>
       <aside className="sidebar" aria-label="阅读历史">
         <div className="brand"><span className="brand-mark"><BookOpen size={20} strokeWidth={1.7} /></span><div><strong>InsightLens</strong><span>个人智能阅读馆</span></div></div>
+        <button className={`home-navigation ${workspaceView === "home" ? "selected" : ""}`} data-testid="home-navigation" onClick={goHome} disabled={interactionLocked} aria-current={workspaceView === "home" ? "page" : undefined}><House size={17} />我的阅读馆<Bookmark size={13} /><span>{history.filter((item) => item.favorited).length}</span></button>
         <button className="new-article-button" onClick={newArticle} disabled={interactionLocked}><Plus size={17} />导入文章<span>＋</span></button>
         <div className="history-heading"><span>阅读历史</span><span className="history-count">{history.length}</span></div>
         <label className="history-search"><Search size={15} aria-hidden="true" /><input data-testid="history-search" aria-label="搜索阅读历史" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索标题、作者、分析理由" />{query && <button aria-label="清除搜索" onClick={() => setQuery("")}><X size={13} /></button>}</label>
@@ -444,7 +463,7 @@ export default function App() {
             <button key={item.id} data-testid="article-item" className={`history-item ${entry?.article.id === item.id ? "selected" : ""}`} aria-current={entry?.article.id === item.id ? "page" : undefined} onClick={() => void openEntry(item.id)} disabled={interactionLocked}>
               <div className="history-item-top"><span>{item.author || "公众号文章"}</span><time>{formatDate(item.createdAt)}</time></div>
               <strong>{item.title}</strong>
-              <div className="history-item-bottom">{item.readingVerdict ? <span className={`verdict-label ${verdictClass(item.readingVerdict)}`}>{verdictLabel(item.readingVerdict)}</span> : <span className="pending-label">等待分析</span>}<span>{item.imageCount} 张图片</span><ChevronRight size={12} /></div>
+              <div className="history-item-bottom">{item.readingVerdict ? <span className={`verdict-label ${verdictClass(item.readingVerdict)}`}>{verdictLabel(item.readingVerdict)}</span> : <span className="pending-label">等待分析</span>}<span>{item.imageCount} 张图片</span>{item.favorited && <span className="history-favorite" title="已收藏"><BookmarkCheck size={12} aria-label="已收藏" /></span>}<ChevronRight size={12} /></div>
             </button>
           )) : <div className="sidebar-empty" data-testid="empty-history"><FileText size={22} strokeWidth={1.4} /><p>{query ? "没有找到相关历史" : "还没有阅读记录"}</p><span>{query ? "试试文章标题或作者名称" : "导入的文章会保存在这里"}</span></div>}
         </nav>
@@ -452,24 +471,35 @@ export default function App() {
       </aside>
 
       <main className="main-panel">
-        <header className="topbar"><div className="topbar-location"><button className="history-toggle icon-button" onClick={() => setMobileHistory(!mobileHistory)} aria-label="显示阅读历史"><BookOpen size={17} /></button><span>我的阅读馆</span><ChevronRight size={13} /><strong>{entry ? "文章阅读" : "导入文章"}</strong></div><span className={`model-status ${configuration?.ready ? "ready" : ""}`} data-testid="model-status"><i />{configuration?.ready ? configuration.modelName : loading ? "正在读取配置" : "AI 尚未配置"}</span></header>
+        <header className="topbar"><div className="topbar-location"><button className="history-toggle icon-button" onClick={() => setMobileHistory(!mobileHistory)} aria-label="显示阅读历史"><BookOpen size={17} /></button><button className="home-breadcrumb" data-testid="library-home-link" onClick={goHome} disabled={interactionLocked} aria-label="返回我的阅读馆">我的阅读馆</button><ChevronRight size={13} /><strong>{workspaceView === "home" ? "首页" : workspaceView === "reader" ? "文章阅读" : "导入文章"}</strong></div><span className={`model-status ${configuration?.ready ? "ready" : ""}`} data-testid="model-status"><i />{configuration?.ready ? configuration.modelName : loading ? "正在读取配置" : "AI 尚未配置"}</span></header>
         <div className="workspace">
           <section className="import-section" aria-labelledby="import-heading">
             <div className="section-title"><div><span className="section-caption">收集 · 理解 · 判断</span><h1 id="import-heading">值得读的内容，认真留下。</h1></div><span className="source-type"><Link size={13} />微信公众号</span></div>
             <form className="import-form" onSubmit={(event) => void importArticle(event)}>
-              <label className="url-input"><Link size={18} aria-hidden="true" /><input ref={inputRef} data-testid="article-url" aria-label="微信公众号文章链接" value={url} onChange={(event) => setURL(event.target.value)} placeholder="粘贴微信公众号文章链接" disabled={busy} autoComplete="off" spellCheck={false} /></label>
-              <button className="primary-button" data-testid="import-article" type="submit" disabled={!url.trim() || interactionLocked}>{busy ? <LoaderCircle size={15} className="spinning" /> : <ArrowDownToLine size={16} />}{busy ? task === "importing" ? "正在导入" : "正在分析" : configuration?.ready ? "导入并分析" : "导入文章"}</button>
+              <label className="url-input"><Link size={18} aria-hidden="true" /><input ref={inputRef} data-testid="article-url" aria-label="微信公众号文章链接" value={url} onChange={(event) => setURL(event.target.value)} placeholder="粘贴微信公众号文章链接" disabled={interactionLocked} autoComplete="off" spellCheck={false} /></label>
+              <button className="primary-button" data-testid="import-article" type="submit" disabled={!url.trim() || interactionLocked}><ArrowDownToLine size={16} />{configuration?.ready ? "导入并分析" : "导入文章"}</button>
             </form>
             <div className="import-helper"><label className="image-toggle"><input type="checkbox" checked={includeImages} onChange={(event) => setIncludeImages(event.target.checked)} data-testid="include-images" /><span>分析图片（更慢）</span></label><span>保存正文与图片，分析技术方法与阅读价值</span><span>远程 API 默认不进行联网核查</span></div>
-            {importError && <div className="error-message" role="alert" data-testid="import-error"><span>{importError}</span><button className="icon-button" aria-label="关闭导入错误" onClick={() => setImportError("")}><X size={14} /></button></div>}
-            {busy && <div className="task-progress" role="status"><LoaderCircle size={15} className="spinning" /><span>{canceling ? "正在取消当前任务…" : progress?.message || (task === "importing" ? "正在获取文章正文与图片…" : "正在分析文章内容…")}</span><button className="text-button" data-testid="cancel-task" onClick={() => void cancelTask()} disabled={canceling}><X size={13} />取消</button></div>}
-            {taskNotice && <div className="task-notice" role="status" data-testid="task-notice"><Check size={14} />{taskNotice}</div>}
+            <TaskList tasks={background.tasks} onOpen={(id) => void openEntry(id)} onCancel={(id) => void cancelTask(id)} onDismiss={background.dismiss} />
+            {busy && reasoning && (
+              <div className="reasoning-panel" data-testid="reasoning-panel" data-task-id={currentTask.id} role="status" aria-label="模型思考过程">
+                <div className="reasoning-heading"><BrainCircuit size={13} aria-hidden="true" /><span>模型思考过程</span><em>实时 · 不保存</em></div>
+                <div
+                  className="reasoning-stream"
+                  ref={reasoningRef}
+                  onScroll={(event) => {
+                    const element = event.currentTarget;
+                    followReasoning.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 24;
+                  }}
+                >{reasoning}</div>
+              </div>
+            )}
           </section>
 
           {appError && <div className="error-message" role="alert" data-testid="app-error">{appError}</div>}
           {actionError && <div className="error-message" role="alert"><span>{actionError}</span><button className="icon-button" aria-label="关闭操作错误" onClick={() => setActionError("")}><X size={14} /></button></div>}
 
-          {entry ? (
+          {workspaceView === "home" ? <LibraryHome history={history} loading={loading} disabled={interactionLocked} onOpen={(id) => void openEntry(id)} onFavorite={(id, favorited) => void setFavorite(id, favorited)} onImport={newArticle} /> : entry ? (
             <article className="reader" aria-busy={opening}>
               <header className="article-header">
                 <div className="article-eyebrow"><span><FileText size={14} />已保存到本地</span><span>{formatDate(entry.article.createdAt)}</span></div>
@@ -479,17 +509,17 @@ export default function App() {
 
               {analysis && <section className="reading-verdict" aria-label="阅读建议"><div className={`verdict-symbol ${verdictClass(analysis.readingVerdict)}`}><BookOpen size={18} /></div><div><div className="verdict-title"><span>阅读建议</span><strong>{verdictLabel(analysis.readingVerdict)}</strong></div><p>{analysis.reason}</p></div><span className="verdict-source">基于文章内容</span></section>}
 
-              {analysisError && <div className="error-message" role="alert" data-testid="analysis-error"><span>{analysisError}</span></div>}
 
               <div className="reader-toolbar">
                 <div className="reader-tabs" role="tablist" aria-label="阅读内容">
-                  <button role="tab" data-testid="tab-analysis" aria-selected={tab === "analysis"} className={tab === "analysis" ? "active" : ""} onClick={() => setTab("analysis")}><Sparkles size={15} />内容分析</button>
-                  <button role="tab" data-testid="tab-original" aria-selected={tab === "original"} className={tab === "original" ? "active" : ""} onClick={() => setTab("original")}><FileText size={15} />原文</button>
+                  <button role="tab" data-testid="tab-analysis" aria-selected={tab === "analysis"} className={tab === "analysis" ? "active" : ""} onClick={() => selectTab("analysis")}><Sparkles size={15} />内容分析</button>
+                  <button role="tab" data-testid="tab-original" aria-selected={tab === "original"} className={tab === "original" ? "active" : ""} onClick={() => selectTab("original")}><FileText size={15} />原文</button>
                 </div>
                 <div className="reader-actions">
+                  <button className={`icon-text-button favorite-button ${entry.favorited ? "is-favorited" : ""}`} data-testid="favorite-article" aria-label={entry.favorited ? "取消收藏" : "收藏文章"} aria-pressed={entry.favorited} title={entry.favorited ? "取消收藏" : "收藏文章"} onClick={() => void setFavorite(entry.article.id, !entry.favorited)} disabled={interactionLocked}>{entry.favorited ? <BookmarkCheck size={15} /> : <Bookmark size={15} />}<span>{favoriting ? "正在保存" : entry.favorited ? "已收藏" : "收藏文章"}</span></button>
                   <button className="icon-text-button" data-testid="copy-markdown" onClick={() => void copyMarkdown()} disabled={!analysis || interactionLocked} aria-label="复制分析 Markdown" title="复制分析 Markdown">{copied ? <Check size={14} /> : <Copy size={14} />}<span>{copied ? "已复制" : "复制 Markdown"}</span></button>
-                  <button className="icon-text-button" data-testid="analyze-article" onClick={() => void analyzeArticle()} disabled={interactionLocked} aria-label={analysis ? "重新分析" : "分析文章"}><RefreshCw size={14} />{analysis ? "重新分析" : "分析文章"}</button>
-                  <button className="icon-button delete-button" data-testid="delete-article" onClick={() => setDeleteConfirm(!deleteConfirm)} disabled={interactionLocked} aria-label="删除文章"><Trash2 size={15} /></button>
+                  <button className="icon-text-button" data-testid="analyze-article" onClick={() => void analyzeArticle()} disabled={interactionLocked || busy} aria-label={analysis ? "重新分析" : "分析文章"}><RefreshCw size={14} />{analysis ? "重新分析" : "分析文章"}</button>
+                  <button className="icon-button delete-button" data-testid="delete-article" onClick={() => setDeleteConfirm(!deleteConfirm)} disabled={interactionLocked || busy} aria-label="删除文章"><Trash2 size={15} /></button>
                 </div>
               </div>
 

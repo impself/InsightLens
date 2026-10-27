@@ -19,7 +19,7 @@ func configDirectory(t *testing.T) string {
 }
 
 func TestUnconfiguredModelKeepsLocalReadingAvailable(t *testing.T) {
-	for _, name := range []string{"BASE_URL", "API_KEY", "MODEL_NAME", "DATA_DIR", "REQUEST_TIMEOUT_SECONDS", "MAX_IMAGES", "MAX_IMAGE_BYTES", "MAX_TOTAL_IMAGE_BYTES", "MAX_ARTICLE_CHARACTERS"} {
+	for _, name := range []string{"BASE_URL", "API_KEY", "MODEL_NAME", "DATA_DIR", "REQUEST_TIMEOUT_SECONDS", "MAX_IMAGES", "MAX_IMAGE_BYTES", "MAX_TOTAL_IMAGE_BYTES", "MAX_ARTICLE_CHARACTERS", "MAX_CONCURRENT_IMPORTS", "MAX_CONCURRENT_ANALYSES"} {
 		t.Setenv(name, "")
 	}
 	settings, err := Load(filepath.Join(configDirectory(t), ".env"))
@@ -31,6 +31,20 @@ func TestUnconfiguredModelKeepsLocalReadingAvailable(t *testing.T) {
 	}
 	if settings.RequestTimeout != 180*time.Second || settings.MaxImages != 20 || !filepath.IsAbs(settings.DataDir) {
 		t.Fatal("本地阅读的默认设置不完整")
+	}
+	if settings.MaxConcurrentImports != 2 || settings.MaxConcurrentAnalyses != 2 {
+		t.Fatal("任务并发默认设置不完整")
+	}
+}
+
+func TestTaskConcurrencyLimitsAreValidated(t *testing.T) {
+	for _, name := range []string{"MAX_CONCURRENT_IMPORTS", "MAX_CONCURRENT_ANALYSES"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, "0")
+			if _, err := Load(filepath.Join(configDirectory(t), ".env")); err == nil || !strings.Contains(err.Error(), name) {
+				t.Fatalf("无效任务并发上限没有被识别：%v", err)
+			}
+		})
 	}
 }
 

@@ -61,7 +61,11 @@ CREATE TABLE IF NOT EXISTS analyses (
     document_json TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS analyses_article ON analyses(article_id, created_at);
-PRAGMA user_version = 1;
+CREATE TABLE IF NOT EXISTS favorites (
+    article_id TEXT PRIMARY KEY REFERENCES articles(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL
+);
+PRAGMA user_version = 2;
 `)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("初始化文章数据库失败：%w", err), database.Close())
@@ -135,13 +139,14 @@ func (s *Store) SaveAnalysis(ctx context.Context, analysis domain.Analysis) erro
 // Get 返回文章及其全部历史分析，分析按创建时间倒序（最新在前）。
 func (s *Store) Get(ctx context.Context, id string) (domain.Entry, error) {
 	var encoded string
-	if err := s.db.QueryRowContext(ctx, "SELECT document_json FROM articles WHERE id = ?", id).Scan(&encoded); err != nil {
+	entry := domain.Entry{Analyses: []domain.Analysis{}}
+	if err := s.db.QueryRowContext(ctx, `SELECT a.document_json, f.article_id IS NOT NULL
+FROM articles a LEFT JOIN favorites f ON f.article_id = a.id WHERE a.id = ?`, id).Scan(&encoded, &entry.Favorited); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return domain.Entry{}, fmt.Errorf("没有找到这篇文章")
 		}
 		return domain.Entry{}, fmt.Errorf("读取文章失败：%w", err)
 	}
-	entry := domain.Entry{Analyses: []domain.Analysis{}}
 	if err := json.Unmarshal([]byte(encoded), &entry.Article); err != nil {
 		return domain.Entry{}, fmt.Errorf("读取文章内容失败：%w", err)
 	}
@@ -172,10 +177,11 @@ func (s *Store) List(ctx context.Context, query string) ([]domain.HistoryItem, e
 	query = strings.TrimSpace(query)
 	rows, err := s.db.QueryContext(ctx, `SELECT a.id, a.title, a.author, a.source_url, a.created_at,
 a.image_count, COALESCE(r.verdict, ''), COALESCE(r.reason, ''),
-(SELECT COUNT(*) FROM analyses WHERE article_id = a.id)
+(SELECT COUNT(*) FROM analyses WHERE article_id = a.id), f.article_id IS NOT NULL, COALESCE(f.created_at, '')
 FROM articles a LEFT JOIN analyses r ON r.id = (
     SELECT id FROM analyses WHERE article_id = a.id ORDER BY created_at DESC, rowid DESC LIMIT 1
 )
+LEFT JOIN favorites f ON f.article_id = a.id
 WHERE ? = '' OR instr(lower(a.title), lower(?)) > 0 OR instr(lower(a.author), lower(?)) > 0
 ORDER BY a.created_at DESC, a.rowid DESC`, query, query, query)
 	if err != nil {
@@ -186,7 +192,7 @@ ORDER BY a.created_at DESC, a.rowid DESC`, query, query, query)
 	for rows.Next() {
 		var item domain.HistoryItem
 		if err := rows.Scan(&item.ID, &item.Title, &item.Author, &item.SourceURL, &item.CreatedAt,
-			&item.ImageCount, &item.ReadingVerdict, &item.Reason, &item.AnalysisCount); err != nil {
+			&item.ImageCount, &item.ReadingVerdict, &item.Reason, &item.AnalysisCount, &item.Favorited, &item.FavoritedAt); err != nil {
 			return nil, fmt.Errorf("读取阅读记录失败：%w", err)
 		}
 		items = append(items, item)

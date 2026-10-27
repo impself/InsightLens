@@ -7,13 +7,16 @@ package main
 import (
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"os"
 
 	"insightlens/internal/config"
 	"insightlens/internal/domain"
 	"insightlens/internal/library"
+	"insightlens/internal/logging"
 	"insightlens/internal/storage"
 )
 
@@ -24,8 +27,8 @@ func main() {
 	}
 }
 
-// run 加载与桌面应用相同的配置和存储：进度打到 stderr，结果以 JSON 打到 stdout。
-func run() error {
+// run 加载与桌面应用相同的配置和存储：日志输出到 stderr 和文件，JSON 结果输出到 stdout。
+func run() (resultErr error) {
 	envPath := flag.String("env", ".env", "环境配置文件路径")
 	sourceURL := flag.String("url", "", "导入的真实公众号文章 URL")
 	articleID := flag.String("analyze", "", "分析已经保存的文章 ID")
@@ -35,17 +38,37 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	logger, logFile, err := logging.Open(settings.DataDir, os.Stderr)
+	if err != nil {
+		return err
+	}
+	slog.SetDefault(logger)
+	defer func() {
+		if resultErr != nil {
+			slog.Error("命令行验证失败", "error", resultErr)
+		} else {
+			slog.Info("命令行验证完成")
+		}
+		if err := logFile.Close(); err != nil {
+			resultErr = errors.Join(resultErr, fmt.Errorf("关闭应用日志失败：%w", err))
+		}
+	}()
+	slog.Info("命令行验证启动", "log_file", logFile.Name())
 	ctx := context.Background()
 	store, err := storage.Open(ctx, settings.DataDir)
 	if err != nil {
 		return err
 	}
-	defer store.Close()
-	service := library.New(store, *envPath, settings.DataDir, func(p domain.Progress) {
-		if p.Message != "" {
-			fmt.Fprintln(os.Stderr, p.Message)
+	defer func() {
+		if err := store.Close(); err != nil {
+			resultErr = errors.Join(resultErr, fmt.Errorf("关闭文章存储失败：%w", err))
 		}
-	}, func(string) error { return fmt.Errorf("验证程序不提供桌面打开操作") }, func(string) error { return fmt.Errorf("验证程序不提供剪贴板操作") })
+	}()
+	service := library.New(store, *envPath, settings.DataDir, func(domain.Task) {}, func(e domain.StreamEvent) {
+		// 思考流已经攒批，直接打到 stderr 即可肉眼观察流式输出
+		fmt.Fprint(os.Stderr, e.Delta)
+	}, func(string) error { return fmt.Errorf("验证程序不提供桌面打开操作") }, func(string) error { return fmt.Errorf("验证程序不提供剪贴板操作") }, settings.MaxConcurrentImports, settings.MaxConcurrentAnalyses)
+	defer service.Close()
 	var result any
 	if *sourceURL != "" {
 		entry, err := service.Import(ctx, *sourceURL)

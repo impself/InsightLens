@@ -15,17 +15,19 @@ import (
 )
 
 // Config 是一次完整校验后的运行配置。
-// 每次操作都重新 Load，改 .env 立即生效；但 DataDir 在启动时定死，变更需重启。
+// 每次操作重新 Load；数据目录和并发上限在启动时读取，变更需要重启。
 type Config struct {
-	BaseURL              string
-	APIKey               string
-	ModelName            string
-	DataDir              string
-	RequestTimeout       time.Duration
-	MaxArticleCharacters int
-	MaxImages            int
-	MaxImageBytes        int
-	MaxTotalImageBytes   int
+	BaseURL               string
+	APIKey                string
+	ModelName             string
+	DataDir               string
+	RequestTimeout        time.Duration
+	MaxArticleCharacters  int
+	MaxImages             int
+	MaxImageBytes         int
+	MaxTotalImageBytes    int
+	MaxConcurrentImports  int
+	MaxConcurrentAnalyses int
 }
 
 // Load 从 envPath 读取 .env（允许文件不存在），合并环境变量并校验全部配置。
@@ -84,6 +86,8 @@ func Load(envPath string) (Config, error) {
 		{"MAX_IMAGES", 20, 100, &result.MaxImages},
 		{"MAX_IMAGE_BYTES", 5 * 1024 * 1024, 20 * 1024 * 1024, &result.MaxImageBytes},
 		{"MAX_TOTAL_IMAGE_BYTES", 25 * 1024 * 1024, 100 * 1024 * 1024, &result.MaxTotalImageBytes},
+		{"MAX_CONCURRENT_IMPORTS", 2, 16, &result.MaxConcurrentImports},
+		{"MAX_CONCURRENT_ANALYSES", 2, 16, &result.MaxConcurrentAnalyses},
 	}
 	for _, setting := range settings {
 		parsed, err := integer(value(setting.name), setting.defaultVal, setting.maximum)

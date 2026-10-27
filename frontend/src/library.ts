@@ -51,6 +51,7 @@ export interface Analysis {
 export interface Entry {
   article: Article;
   analyses: Analysis[];
+  favorited: boolean;
 }
 
 export interface HistoryItem {
@@ -63,6 +64,8 @@ export interface HistoryItem {
   reason: string;
   imageCount: number;
   analysisCount: number;
+  favorited: boolean;
+  favoritedAt: string;
 }
 
 export interface Configuration {
@@ -72,13 +75,29 @@ export interface Configuration {
   modelName: string;
   dataDir: string;
   maxImages: number;
+  maxConcurrentImports: number;
+  maxConcurrentAnalyses: number;
   appVersion: string;
 }
 
-export interface Progress {
-  stage: "fetching" | "images" | "analyzing" | "saving" | "idle";
+export interface Task {
+  id: string;
+  kind: "import" | "analyze";
+  sourceUrl: string;
+  title: string;
+  stage: "submitting" | "queued" | "fetching" | "imported" | "analyzing" | "saving" | "completed" | "failed" | "canceled";
   message: string;
   articleId: string;
+  error: string;
+  seq: number;
+}
+
+export interface StreamEvent {
+  taskId: string;
+  seq: number;
+  articleId: string;
+  kind: "reasoning";
+  delta: string;
 }
 
 /** Go 桌面端 mygo.Bind(Library) 的桥接封装，方法名与 Go 方法一致。 */
@@ -86,12 +105,15 @@ export const Library = {
   configuration: () => call<Configuration>("Library.Configuration"),
   list: (query: string) => call<HistoryItem[]>("Library.List", query),
   get: (id: string) => call<Entry>("Library.Get", id),
-  import: (sourceURL: string) => call<Entry>("Library.Import", sourceURL),
-  analyze: (articleID: string, includeImages: boolean) => call<Entry>("Library.Analyze", articleID, includeImages),
+  setFavorite: (id: string, favorited: boolean) => call<void>("Library.SetFavorite", id, favorited),
+  startImport: (taskID: string, sourceURL: string, includeImages: boolean) => call<Task>("Library.StartImport", taskID, sourceURL, includeImages),
+  startAnalysis: (taskID: string, articleID: string, includeImages: boolean) => call<Task>("Library.StartAnalysis", taskID, articleID, includeImages),
+  tasks: () => call<Task[]>("Library.Tasks"),
   delete: (id: string) => call<void>("Library.Delete", id),
-  cancel: () => call<void>("Library.Cancel"),
+  cancel: (taskID: string) => call<void>("Library.Cancel", taskID),
   openSource: (articleID: string) => call<void>("Library.OpenSource", articleID),
   copyMarkdown: (articleID: string) => call<void>("Library.CopyMarkdown", articleID),
-  onProgress: (callback: (progress: Progress) => void) => on("analysis:progress", callback),
+  onProgress: (callback: (task: Task) => void) => on("analysis:progress", callback),
+  onStream: (callback: (event: StreamEvent) => void) => on("analysis:stream", callback),
   isAvailable: isMyGo,
 };

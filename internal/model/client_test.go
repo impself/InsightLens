@@ -78,7 +78,7 @@ func TestBuildRequestIncludesAllActualImageData(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if request.Stream || request.Model != "configured-model" || request.ResponseFormat.Type != "json_object" {
+	if !request.Stream || request.Model != "configured-model" || request.ResponseFormat.Type != "json_object" {
 		t.Fatal("图文请求配置异常")
 	}
 	if bytes.Count(encoded, []byte(`"type":"image_url"`)) != len(input.Images) {
@@ -211,12 +211,15 @@ func TestAnalyzeLiveService(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	analysis, err := client.Analyze(t.Context(), input, true)
+	reasoningChars := 0
+	analysis, err := client.Analyze(t.Context(), input, true, func(delta string) {
+		reasoningChars += len(delta)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if analysis.ArticleID != input.ID || analysis.ContentHash != input.ContentHash || analysis.ImagesAnalyzed != len(input.Images) || len(analysis.Evidence) == 0 {
 		t.Fatal("实际图文分析结果缺少完整文章关联或真实引用")
 	}
-	t.Logf("模型服务完成分析；阅读建议：%s；图片：%d；引用：%d", analysis.ReadingVerdict, analysis.ImagesAnalyzed, len(analysis.Evidence))
+	t.Logf("模型服务完成分析；阅读建议：%s；图片：%d；引用：%d；思考增量 %d 字符", analysis.ReadingVerdict, analysis.ImagesAnalyzed, len(analysis.Evidence), reasoningChars)
 }
