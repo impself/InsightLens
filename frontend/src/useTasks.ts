@@ -77,6 +77,22 @@ export function useTasks(onError: (message: string) => void) {
     return submit({ kind: "analyze", sourceUrl: article.sourceUrl, articleId: article.id, title: article.title }, (id) => Library.startAnalysis(id, article.id, includeImages));
   }
 
+  function submitReadingCard(article: Article, includeImages: boolean): string {
+    return submit({ kind: "card", sourceUrl: article.sourceUrl, articleId: article.id, title: article.title }, (id) => Library.startReadingCard(id, article.id, includeImages));
+  }
+
+  function submitResearch(question: string, articleIDs: string[]): string {
+    return submit({ kind: articleIDs.length ? "compare" : "research", sourceUrl: "", articleId: "", title: question }, (id) => Library.startResearch(id, question, articleIDs));
+  }
+
+  function submitChat(article: Article, analysisID: string, question: string): string {
+    return submit({ kind: "chat", sourceUrl: article.sourceUrl, articleId: article.id, title: question }, (id) => Library.startChat(id, article.id, analysisID, question));
+  }
+
+  function submitClassification(article: Pick<Article, "id" | "title" | "sourceUrl">): string {
+    return submit({ kind: "classify", sourceUrl: article.sourceUrl, articleId: article.id, title: article.title }, (id) => Library.startClassification(id, article.id));
+  }
+
   async function cancel(id: string) {
     setTasks((current) => current[id] ? { ...current, [id]: { ...current[id], canceling: true } } : current);
     try {
@@ -96,5 +112,5 @@ export function useTasks(onError: (message: string) => void) {
     });
   }
 
-  return { tasks: Object.values(tasks), submitImport, submitAnalysis, cancel, dismiss };
+  return { tasks: Object.values(tasks), submitImport, submitAnalysis, submitReadingCard, submitResearch, submitChat, submitClassification, cancel, dismiss };
 }

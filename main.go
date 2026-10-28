@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net/url"
 	"os"
+	"strings"
 
 	"github.com/egoist/mygo"
 
@@ -25,6 +27,18 @@ import (
 //
 //go:embed all:frontend/dist
 var frontendFiles embed.FS
+
+// Desktop 提供需要用户点击才能读取的系统剪贴板操作。
+type Desktop struct{}
+
+func (*Desktop) ClipboardURL() (string, error) {
+	text := strings.TrimSpace(mygo.Clipboard.ReadText())
+	parsed, err := url.Parse(text)
+	if err != nil || parsed.Scheme != "https" || !strings.EqualFold(parsed.Hostname(), "mp.weixin.qq.com") || parsed.User != nil {
+		return "", fmt.Errorf("剪贴板中需要包含一个完整的 HTTPS 微信公众号文章链接")
+	}
+	return text, nil
+}
 
 func main() {
 	if err := run(); err != nil {
@@ -104,6 +118,7 @@ func run() (resultErr error) {
 	}, settings.MaxConcurrentImports, settings.MaxConcurrentAnalyses)
 	defer service.Close()
 	mygo.Bind(service)
+	mygo.Bind(&Desktop{})
 	mygo.App.WhenReady(func() {
 		window = mygo.NewWindow(mygo.WindowOptions{
 			Title: "InsightLens · 个人智能阅读馆", URL: "/",

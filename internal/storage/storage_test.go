@@ -52,6 +52,30 @@ func TestRealDatabasePersistsLocalSourceAcrossReopen(t *testing.T) {
 	if _, err := store.SaveArticle(t.Context(), duplicate); err != nil {
 		t.Fatal(err)
 	}
+	classification := domain.Classification{Category: "development", Tags: []string{"Go", "SQLite"}}
+	if err := store.SaveClassification(t.Context(), id, document.ContentHash, classification); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveClassification(t.Context(), id, "different-version", classification); err == nil {
+		t.Fatal("文章版本不一致时必须拒绝保存分类")
+	}
+	if err := store.SetCategory(t.Context(), id, "data"); err != nil {
+		t.Fatal(err)
+	}
+	analysis := domain.Analysis{
+		ID: uuid.New().String(), ArticleID: id, ContentHash: document.ContentHash,
+		Markdown: string(content), Reason: "记录项目模块配置", ReadingVerdict: "skim",
+		Classification: classification, CreatedAt: document.CreatedAt,
+	}
+	if err := store.SaveAnalysis(t.Context(), analysis); err != nil {
+		t.Fatal(err)
+	}
+	invalidClassification := analysis
+	invalidClassification.ID = uuid.New().String()
+	invalidClassification.Classification.Category = "unknown"
+	if err := store.SaveAnalysis(t.Context(), invalidClassification); err == nil {
+		t.Fatal("无效分类的分析必须整体拒绝保存")
+	}
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -68,8 +92,26 @@ func TestRealDatabasePersistsLocalSourceAcrossReopen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if entry.Article.Markdown != string(content) || entry.Article.ContentHash != document.ContentHash || len(entry.Analyses) != 0 {
+	if entry.Article.Markdown != string(content) || entry.Article.ContentHash != document.ContentHash || len(entry.Analyses) != 1 {
 		t.Fatal("重新打开数据库后，原文或内容版本发生变化")
+	}
+	if entry.Classification.Category != "data" || len(entry.Classification.Tags) != 2 || entry.Classification.Tags[1] != "SQLite" {
+		t.Fatal("手动主题或标签未在重新分析及关闭重启后保留")
+	}
+	var version int
+	if err := reopened.db.QueryRowContext(t.Context(), "PRAGMA user_version").Scan(&version); err != nil || version != 5 {
+		t.Fatalf("数据库版本无效：%d，%v", version, err)
+	}
+	tagItems, err := reopened.List(t.Context(), "sqlite")
+	if err != nil || len(tagItems) != 1 || tagItems[0].Classification.Category != "data" {
+		t.Fatalf("标签查询结果无效：%v，%v", tagItems, err)
+	}
+	if err := reopened.SaveClassification(t.Context(), id, document.ContentHash, classification); err != nil {
+		t.Fatal(err)
+	}
+	entry, err = reopened.Get(t.Context(), id)
+	if err != nil || entry.Classification.Category != "development" || len(entry.Analyses) != 1 {
+		t.Fatalf("重新智能分类后，主题或原有报告无效：%v，%v", entry.Classification, err)
 	}
 	if !entry.Favorited {
 		t.Fatal("重新打开数据库后没有保留收藏状态")
@@ -116,6 +158,13 @@ func TestRealDatabasePersistsLocalSourceAcrossReopen(t *testing.T) {
 	}
 	if favoriteCount != 0 {
 		t.Fatal("删除文章后仍然保留收藏关联")
+	}
+	var classificationCount int
+	if err := reopened.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM article_classifications").Scan(&classificationCount); err != nil || classificationCount != 0 {
+		t.Fatalf("删除文章后仍然保留分类关联：%d，%v", classificationCount, err)
+	}
+	if err := reopened.SetCategory(t.Context(), id, "development"); err == nil {
+		t.Fatal("不存在的文章必须拒绝修改分类")
 	}
 	for _, favorited := range []bool{true, false} {
 		if err := reopened.SetFavorite(t.Context(), id, favorited); err == nil {

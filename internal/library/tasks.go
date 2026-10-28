@@ -73,8 +73,11 @@ func (m *taskManager) start(ctx context.Context, state domain.Task, work func(co
 		if state.Kind == "import" && existing.state.Kind == "import" && existing.state.SourceURL == state.SourceURL {
 			return domain.Task{}, fmt.Errorf("这篇文章已有导入任务")
 		}
-		if state.ArticleID != "" && existing.articleClaim == state.ArticleID {
-			return domain.Task{}, fmt.Errorf("这篇文章已有分析任务")
+		if state.Kind == "chat" && existing.state.Kind == "chat" && existing.state.ArticleID == state.ArticleID {
+			return domain.Task{}, fmt.Errorf("这篇文章已有阅读助手请求，请等待完成或停止后继续提问")
+		}
+		if state.Kind != "chat" && state.ArticleID != "" && existing.articleClaim == state.ArticleID {
+			return domain.Task{}, fmt.Errorf("这篇文章已有分析或分类任务")
 		}
 	}
 	// 提交调用返回后，任务由应用生命周期管理；Cancel 和 Close 负责取消。
@@ -83,6 +86,10 @@ func (m *taskManager) start(ctx context.Context, state domain.Task, work func(co
 	state.Message = "等待执行"
 	state.Seq = 1
 	task := &managedTask{state: state, cancel: cancel, done: make(chan struct{}), articleClaim: state.ArticleID, startedAt: time.Now()}
+	if state.Kind == "chat" {
+		// 对话读取文章，可与内容分析同时进行；同一文章的对话保持顺序。
+		task.articleClaim = ""
+	}
 	m.tasks[state.ID] = task
 	m.order = append(m.order, state.ID)
 	m.workers.Go(func() {
@@ -148,6 +155,8 @@ func (m *taskManager) acquire(ctx context.Context, id, kind string) (func(), err
 	message := "等待模型分析"
 	if kind == "import" {
 		capacity, message = m.imports, "等待导入文章"
+	} else if kind == "classify" {
+		message = "等待智能分类"
 	}
 	m.stage(id, "queued", message)
 	select {
@@ -167,7 +176,7 @@ func (m *taskManager) claimArticle(id, articleID string) error {
 	defer m.mutex.Unlock()
 	for otherID, task := range m.tasks {
 		if otherID != id && !taskFinished(task.state) && task.articleClaim == articleID {
-			return fmt.Errorf("这篇文章已有分析任务")
+			return fmt.Errorf("这篇文章已有分析或分类任务")
 		}
 	}
 	m.tasks[id].articleClaim = articleID

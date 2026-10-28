@@ -24,6 +24,14 @@ try {
         go build -tags mygo_noinspector -ldflags $buildFlags -o $binaryPath .
     }
     if ($LASTEXITCODE -ne 0) { throw '构建 Windows 应用失败' }
+    $licenseDirectory = Join-Path $outputDir 'licenses'
+    New-Item -ItemType Directory -Path $licenseDirectory -Force | Out-Null
+    foreach ($dependency in @('github.com/go-ego/gse', 'github.com/vcaesar/cedar')) {
+        $moduleDirectory = go list -m -f '{{.Dir}}' $dependency
+        if ($LASTEXITCODE -ne 0) { throw '读取分词依赖目录失败' }
+        $licenseName = ($dependency.Split('/')[-1]) + '-LICENSE'
+        Copy-Item -LiteralPath (Join-Path $moduleDirectory 'LICENSE') -Destination (Join-Path $licenseDirectory $licenseName) -Force
+    }
     Copy-Item -LiteralPath (Join-Path $projectRoot '.env.example') -Destination (Join-Path $outputDir '.env.example') -Force
     Write-Output ('已生成：{0}' -f $binaryPath)
 } finally {

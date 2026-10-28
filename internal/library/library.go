@@ -77,7 +77,7 @@ func (l *Library) Import(ctx context.Context, sourceURL string) (domain.Entry, e
 	return l.waitEntry(ctx, task.ID)
 }
 
-// StartImport 提交导入任务；模型配置齐全时，导入完成后自动分析。
+// StartImport 提交导入任务；模型配置齐全时，导入完成后生成阅读卡。
 func (l *Library) StartImport(ctx context.Context, taskID, sourceURL string, includeImages bool) (domain.Task, error) {
 	return l.startImport(ctx, taskID, sourceURL, includeImages, true)
 }
@@ -99,7 +99,7 @@ func (l *Library) startImport(ctx context.Context, taskID, sourceURL string, inc
 		if !analyze || len(settings.Missing()) > 0 {
 			return nil
 		}
-		return l.analyzeArticle(taskCtx, taskID, entry, includeImages, settings)
+		return l.analyzeArticle(taskCtx, taskID, entry, includeImages, settings, "card")
 	})
 }
 
@@ -146,6 +146,14 @@ func (l *Library) Analyze(ctx context.Context, articleID string, includeImages b
 
 // StartAnalysis 提交已保存文章的后台分析任务。
 func (l *Library) StartAnalysis(ctx context.Context, taskID, articleID string, includeImages bool) (domain.Task, error) {
+	return l.startReading(ctx, taskID, articleID, includeImages, "deep")
+}
+
+func (l *Library) StartReadingCard(ctx context.Context, taskID, articleID string, includeImages bool) (domain.Task, error) {
+	return l.startReading(ctx, taskID, articleID, includeImages, "card")
+}
+
+func (l *Library) startReading(ctx context.Context, taskID, articleID string, includeImages bool, mode string) (domain.Task, error) {
 	settings, err := config.Load(l.envPath)
 	if err != nil {
 		return domain.Task{}, err
@@ -156,7 +164,11 @@ func (l *Library) StartAnalysis(ctx context.Context, taskID, articleID string, i
 	if strings.TrimSpace(articleID) == "" {
 		return domain.Task{}, fmt.Errorf("文章编号不能为空")
 	}
-	return l.tasks.start(ctx, domain.Task{ID: taskID, Kind: "analyze", ArticleID: articleID}, func(taskCtx context.Context, taskID string) error {
+	kind := "analyze"
+	if mode == "card" {
+		kind = "card"
+	}
+	return l.tasks.start(ctx, domain.Task{ID: taskID, Kind: kind, ArticleID: articleID}, func(taskCtx context.Context, taskID string) error {
 		entry, err := l.store.Get(taskCtx, articleID)
 		if err != nil {
 			return err
@@ -164,11 +176,11 @@ func (l *Library) StartAnalysis(ctx context.Context, taskID, articleID string, i
 		l.tasks.update(taskID, func(task *domain.Task) {
 			task.Title, task.SourceURL = entry.Article.Title, entry.Article.SourceURL
 		})
-		return l.analyzeArticle(taskCtx, taskID, entry, includeImages, settings)
+		return l.analyzeArticle(taskCtx, taskID, entry, includeImages, settings, mode)
 	})
 }
 
-func (l *Library) analyzeArticle(ctx context.Context, taskID string, entry domain.Entry, includeImages bool, settings config.Config) error {
+func (l *Library) analyzeArticle(ctx context.Context, taskID string, entry domain.Entry, includeImages bool, settings config.Config, mode string) error {
 	if err := l.tasks.claimArticle(taskID, entry.Article.ID); err != nil {
 		return err
 	}
@@ -187,8 +199,15 @@ func (l *Library) analyzeArticle(ctx context.Context, taskID string, entry domai
 	}
 	batcher := newStreamBatcher(taskID, entry.Article.ID, l.stream)
 	defer batcher.Close()
+	readingContext, err := l.store.ReadingContext(ctx)
+	if err != nil {
+		return err
+	}
+	if mode == "card" {
+		stageMessage = "正在生成简短阅读卡"
+	}
 	l.tasks.stage(taskID, "analyzing", stageMessage)
-	analysis, err := client.Analyze(ctx, entry.Article, includeImages, batcher.Add)
+	analysis, err := client.AnalyzeReading(ctx, entry.Article, mode, readingContext, includeImages, batcher.Add)
 	if err != nil {
 		return err
 	}

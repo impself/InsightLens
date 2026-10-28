@@ -85,6 +85,32 @@ func waitManagedTask(t *testing.T, manager *taskManager, id string) (domain.Task
 	return manager.wait(ctx, id)
 }
 
+func TestChatAndAnalysisUseIndependentArticleOwnership(t *testing.T) {
+	events := make(chan domain.Task, 128)
+	manager := newTaskManager(1, 2, func(task domain.Task) { events <- task })
+	t.Cleanup(manager.close)
+	analysis, writer := startPipeTask(t, manager, "analyze", "reading-article")
+	waitTaskStage(t, events, analysis.ID, "analyzing")
+	chat, _ := startPipeTask(t, manager, "chat", "reading-article")
+	waitTaskStage(t, events, chat.ID, "analyzing")
+	if _, err := manager.start(t.Context(), domain.Task{Kind: "chat", ArticleID: "reading-article"}, func(ctx context.Context, _ string) error { <-ctx.Done(); return ctx.Err() }); err == nil {
+		t.Fatal("同一文章需要保持对话顺序")
+	}
+	manager.cancel(chat.ID)
+	if _, err := waitManagedTask(t, manager, chat.ID); !errors.Is(err, context.Canceled) {
+		t.Fatalf("阅读助手请求未正确取消：%v", err)
+	}
+	if _, err := writer.Write([]byte("取消阅读助手后分析继续执行")); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := waitManagedTask(t, manager, analysis.ID); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestTaskQueuesAndCancellationAreIndependent(t *testing.T) {
 	events := make(chan domain.Task, 64)
 	manager := newTaskManager(1, 1, func(task domain.Task) { events <- task })

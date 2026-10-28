@@ -58,6 +58,15 @@ func TestNewValidatesConfiguration(t *testing.T) {
 	}
 }
 
+// 提示词经 go:embed 从文件加载：这里防止嵌入路径写错导致拿到空串或截断内容。
+func TestAnalysisInstructionLoaded(t *testing.T) {
+	for _, part := range []string{"# 任务与读者目标", "# 原文引用规则", "# JSON 输出格式", "blockId、quote、note"} {
+		if !strings.Contains(analysisInstruction, part) {
+			t.Fatalf("嵌入的分析提示词缺少关键内容：%q", part)
+		}
+	}
+}
+
 func TestBuildRequestIncludesAllActualImageData(t *testing.T) {
 	input := textArticle()
 	for index := range 2 {
@@ -128,7 +137,7 @@ func TestBuildRequestSkipsImagesWhenDisabled(t *testing.T) {
 
 func TestParseReportValidatesActualQuote(t *testing.T) {
 	input := textArticle()
-	content := `{"markdown":"## 摘要\nReadability 可以通过 npm 安装。","readingVerdict":"read","reason":"提供安装方式。","evidence":[{"blockId":"block_0001","quote":"Readability\n is available on\tnpm:","note":"README 明确说明提供 npm 包。"}]}`
+	content := `{"markdown":"## 摘要\nReadability 可以通过 npm 安装。","readingVerdict":"read","reason":"提供安装方式。","evidence":[{"blockId":"block_0001","quote":"Readability\n is available on\tnpm:","note":"README 明确说明提供 npm 包。"}],"classification":{"category":"development","tags":["Readability","npm"]}}`
 	parsed, err := parseReport(content, input)
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +154,8 @@ func TestParseReportValidatesActualQuote(t *testing.T) {
 func TestParseReportRejectsInvalidOrUnsupportedEvidence(t *testing.T) {
 	valid := report{
 		Markdown: "Readability 可以通过 npm 安装。", ReadingVerdict: "skim", Reason: "说明安装方式。",
-		Evidence: []domain.Evidence{{BlockID: "block_0001", Quote: "Readability is available on npm:", Note: "README 说明 npm 安装方式。"}},
+		Evidence:       []domain.Evidence{{BlockID: "block_0001", Quote: "Readability is available on npm:", Note: "README 说明 npm 安装方式。"}},
+		Classification: domain.Classification{Category: "development", Tags: []string{"Readability", "npm"}},
 	}
 	for _, test := range []struct {
 		name   string
@@ -155,6 +165,9 @@ func TestParseReportRejectsInvalidOrUnsupportedEvidence(t *testing.T) {
 		{"missing-reason", func(report *report) { report.Reason = "" }},
 		{"invalid-verdict", func(report *report) { report.ReadingVerdict = "unknown" }},
 		{"missing-evidence", func(report *report) { report.Evidence = nil }},
+		{"missing-classification", func(report *report) { report.Classification = domain.Classification{} }},
+		{"invalid-category", func(report *report) { report.Classification.Category = "unknown" }},
+		{"missing-tags", func(report *report) { report.Classification.Tags = nil }},
 		{"missing-block", func(report *report) { report.Evidence[0].BlockID = "block_does_not_exist" }},
 		{"invented-quote", func(report *report) { report.Evidence[0].Quote = "Channels verify all external facts." }},
 		{"empty-quote", func(report *report) { report.Evidence[0].Quote = " \n\t" }},

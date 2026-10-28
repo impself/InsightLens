@@ -65,7 +65,37 @@ CREATE TABLE IF NOT EXISTS favorites (
     article_id TEXT PRIMARY KEY REFERENCES articles(id) ON DELETE CASCADE,
     created_at TEXT NOT NULL
 );
-PRAGMA user_version = 2;
+CREATE TABLE IF NOT EXISTS article_classifications (
+    article_id TEXT PRIMARY KEY REFERENCES articles(id) ON DELETE CASCADE,
+    category TEXT NOT NULL CHECK(category <> ''),
+    tags_json TEXT NOT NULL,
+    manual INTEGER NOT NULL DEFAULT 0 CHECK(manual IN (0, 1))
+);
+CREATE TABLE IF NOT EXISTS reading_preferences (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    document_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS reading_feedback (
+    article_id TEXT PRIMARY KEY REFERENCES articles(id) ON DELETE CASCADE,
+    updated_at TEXT NOT NULL,
+    document_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS research_reports (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK(kind IN ('research', 'compare')),
+    question TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    document_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS article_chat_turns (
+    id TEXT PRIMARY KEY,
+    article_id TEXT NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+    content_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    document_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS chat_turns_article ON article_chat_turns(article_id, created_at);
+PRAGMA user_version = 5;
 `)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("初始化文章数据库失败：%w", err), database.Close())
@@ -120,6 +150,9 @@ func (s *Store) SaveAnalysis(ctx context.Context, analysis domain.Analysis) erro
 	if hash != analysis.ContentHash {
 		return fmt.Errorf("分析引用的文章内容版本不一致")
 	}
+	if err := saveClassification(ctx, transaction, analysis.ArticleID, analysis.Classification, false); err != nil {
+		return err
+	}
 	encoded, err := json.Marshal(analysis)
 	if err != nil {
 		return fmt.Errorf("编码分析结果失败：%w", err)
@@ -139,9 +172,13 @@ func (s *Store) SaveAnalysis(ctx context.Context, analysis domain.Analysis) erro
 // Get 返回文章及其全部历史分析，分析按创建时间倒序（最新在前）。
 func (s *Store) Get(ctx context.Context, id string) (domain.Entry, error) {
 	var encoded string
+	var tags string
 	entry := domain.Entry{Analyses: []domain.Analysis{}}
-	if err := s.db.QueryRowContext(ctx, `SELECT a.document_json, f.article_id IS NOT NULL
-FROM articles a LEFT JOIN favorites f ON f.article_id = a.id WHERE a.id = ?`, id).Scan(&encoded, &entry.Favorited); err != nil {
+	if err := s.db.QueryRowContext(ctx, `SELECT a.document_json, f.article_id IS NOT NULL,
+COALESCE(c.category, ''), COALESCE(c.tags_json, '[]')
+FROM articles a LEFT JOIN favorites f ON f.article_id = a.id
+LEFT JOIN article_classifications c ON c.article_id = a.id
+WHERE a.id = ?`, id).Scan(&encoded, &entry.Favorited, &entry.Classification.Category, &tags); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return domain.Entry{}, fmt.Errorf("没有找到这篇文章")
 		}
@@ -149,6 +186,9 @@ FROM articles a LEFT JOIN favorites f ON f.article_id = a.id WHERE a.id = ?`, id
 	}
 	if err := json.Unmarshal([]byte(encoded), &entry.Article); err != nil {
 		return domain.Entry{}, fmt.Errorf("读取文章内容失败：%w", err)
+	}
+	if err := json.Unmarshal([]byte(tags), &entry.Classification.Tags); err != nil {
+		return domain.Entry{}, fmt.Errorf("读取文章标签失败：%w", err)
 	}
 	rows, err := s.db.QueryContext(ctx, "SELECT document_json FROM analyses WHERE article_id = ? ORDER BY created_at DESC, rowid DESC", id)
 	if err != nil {
@@ -168,22 +208,32 @@ FROM articles a LEFT JOIN favorites f ON f.article_id = a.id WHERE a.id = ?`, id
 	if err := rows.Err(); err != nil {
 		return domain.Entry{}, fmt.Errorf("读取分析记录失败：%w", err)
 	}
+	if err := rows.Close(); err != nil {
+		return domain.Entry{}, fmt.Errorf("关闭分析记录失败：%w", err)
+	}
+	entry.Feedback, err = s.Feedback(ctx, id)
+	if err != nil {
+		return domain.Entry{}, err
+	}
 	return entry, nil
 }
 
-// List 按标题/作者做大小写不敏感的子串搜索，空查询返回全部。
+// List 按标题、作者和标签查询，空查询返回全部。
 // 每行附带最近一次分析的结论（LEFT JOIN 取最新一条）和分析总次数。
 func (s *Store) List(ctx context.Context, query string) ([]domain.HistoryItem, error) {
 	query = strings.TrimSpace(query)
 	rows, err := s.db.QueryContext(ctx, `SELECT a.id, a.title, a.author, a.source_url, a.created_at,
 a.image_count, COALESCE(r.verdict, ''), COALESCE(r.reason, ''),
-(SELECT COUNT(*) FROM analyses WHERE article_id = a.id), f.article_id IS NOT NULL, COALESCE(f.created_at, '')
+(SELECT COUNT(*) FROM analyses WHERE article_id = a.id), f.article_id IS NOT NULL, COALESCE(f.created_at, ''),
+COALESCE(c.category, ''), COALESCE(c.tags_json, '[]')
 FROM articles a LEFT JOIN analyses r ON r.id = (
     SELECT id FROM analyses WHERE article_id = a.id ORDER BY created_at DESC, rowid DESC LIMIT 1
 )
 LEFT JOIN favorites f ON f.article_id = a.id
+LEFT JOIN article_classifications c ON c.article_id = a.id
 WHERE ? = '' OR instr(lower(a.title), lower(?)) > 0 OR instr(lower(a.author), lower(?)) > 0
-ORDER BY a.created_at DESC, a.rowid DESC`, query, query, query)
+OR EXISTS (SELECT 1 FROM json_each(COALESCE(c.tags_json, '[]')) WHERE instr(lower(value), lower(?)) > 0)
+ORDER BY a.created_at DESC, a.rowid DESC`, query, query, query, query)
 	if err != nil {
 		return nil, fmt.Errorf("查询阅读记录失败：%w", err)
 	}
@@ -191,9 +241,14 @@ ORDER BY a.created_at DESC, a.rowid DESC`, query, query, query)
 	items := []domain.HistoryItem{}
 	for rows.Next() {
 		var item domain.HistoryItem
+		var tags string
 		if err := rows.Scan(&item.ID, &item.Title, &item.Author, &item.SourceURL, &item.CreatedAt,
-			&item.ImageCount, &item.ReadingVerdict, &item.Reason, &item.AnalysisCount, &item.Favorited, &item.FavoritedAt); err != nil {
+			&item.ImageCount, &item.ReadingVerdict, &item.Reason, &item.AnalysisCount, &item.Favorited, &item.FavoritedAt,
+			&item.Classification.Category, &tags); err != nil {
 			return nil, fmt.Errorf("读取阅读记录失败：%w", err)
+		}
+		if err := json.Unmarshal([]byte(tags), &item.Classification.Tags); err != nil {
+			return nil, fmt.Errorf("读取文章标签失败：%w", err)
 		}
 		items = append(items, item)
 	}

@@ -46,38 +46,45 @@ type Evidence struct {
 // Analysis 是模型对某一版本文章的一次分析报告。
 // ReadingVerdict 只允许 read / skim / skip，入库受 SQLite CHECK 约束。
 type Analysis struct {
-	ID             string     `json:"id"`
-	ArticleID      string     `json:"articleId"`
-	ContentHash    string     `json:"contentHash"`
-	Markdown       string     `json:"markdown"`
-	ReadingVerdict string     `json:"readingVerdict"`
-	Reason         string     `json:"reason"`
-	Evidence       []Evidence `json:"evidence"`
-	ImagesAnalyzed int        `json:"imagesAnalyzed"`
-	ModelName      string     `json:"modelName"`
-	CreatedAt      string     `json:"createdAt"`
+	Mode           string            `json:"mode"`
+	Assessment     ReadingAssessment `json:"assessment"`
+	ReadingContext ReadingContext    `json:"readingContext"`
+	ID             string            `json:"id"`
+	ArticleID      string            `json:"articleId"`
+	ContentHash    string            `json:"contentHash"`
+	Markdown       string            `json:"markdown"`
+	ReadingVerdict string            `json:"readingVerdict"`
+	Reason         string            `json:"reason"`
+	Evidence       []Evidence        `json:"evidence"`
+	Classification Classification    `json:"classification"`
+	ImagesAnalyzed int               `json:"imagesAnalyzed"`
+	ModelName      string            `json:"modelName"`
+	CreatedAt      string            `json:"createdAt"`
 }
 
 // Entry 是文章及其全部历史分析，分析按时间倒序（最新在前）。
 type Entry struct {
-	Article   Article    `json:"article"`
-	Analyses  []Analysis `json:"analyses"`
-	Favorited bool       `json:"favorited"`
+	Feedback       ReadingFeedback `json:"feedback"`
+	Article        Article         `json:"article"`
+	Analyses       []Analysis      `json:"analyses"`
+	Favorited      bool            `json:"favorited"`
+	Classification Classification  `json:"classification"`
 }
 
 // HistoryItem 是侧栏列表的摘要行；ReadingVerdict/Reason 取最近一次分析。
 type HistoryItem struct {
-	ID             string `json:"id"`
-	Title          string `json:"title"`
-	Author         string `json:"author"`
-	SourceURL      string `json:"sourceUrl"`
-	CreatedAt      string `json:"createdAt"`
-	ReadingVerdict string `json:"readingVerdict"`
-	Reason         string `json:"reason"`
-	ImageCount     int    `json:"imageCount"`
-	AnalysisCount  int    `json:"analysisCount"`
-	Favorited      bool   `json:"favorited"`
-	FavoritedAt    string `json:"favoritedAt"`
+	ID             string         `json:"id"`
+	Title          string         `json:"title"`
+	Author         string         `json:"author"`
+	SourceURL      string         `json:"sourceUrl"`
+	CreatedAt      string         `json:"createdAt"`
+	ReadingVerdict string         `json:"readingVerdict"`
+	Reason         string         `json:"reason"`
+	ImageCount     int            `json:"imageCount"`
+	AnalysisCount  int            `json:"analysisCount"`
+	Favorited      bool           `json:"favorited"`
+	FavoritedAt    string         `json:"favoritedAt"`
+	Classification Classification `json:"classification"`
 }
 
 // Configuration 是回传给前端的配置状态，刻意不包含 API key。
@@ -95,6 +102,7 @@ type Configuration struct {
 
 // Task 是后台任务的当前状态；Seq 用于识别较早的状态通知。
 type Task struct {
+	ResultID  string `json:"resultId"`
 	ID        string `json:"id"`
 	Kind      string `json:"kind"`
 	SourceURL string `json:"sourceUrl"`

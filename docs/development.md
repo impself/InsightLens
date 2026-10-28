@@ -1,6 +1,6 @@
 # 开发说明
 
-更新日期：2026-10-27。
+更新日期：2026-10-28。
 
 ## 修改与 review
 
@@ -27,11 +27,11 @@
 
 界面通过 `mygo-runtime` 调用 `Library`。前端调用类型由项目手工维护；构建过程不生成或重写源代码。
 
-桌面通过 `Library.StartImport(taskID, sourceURL, includeImages)` 提交后台任务。任务获取并保存文章；模型配置齐全时继续分析。已有文章通过 `Library.StartAnalysis(taskID, articleID, includeImages)` 提交分析。两个方法立即返回任务状态，工作由 Go 后台继续执行。`Library.Import` 与 `Library.Analyze` 保留同步返回文章的方式，供命令行验证使用，并复用同一个任务管理与业务过程。
+桌面通过 `Library.StartImport(taskID, sourceURL, includeImages)` 提交后台任务。任务获取并保存文章；模型配置齐全时生成阅读卡。已有文章通过 `Library.StartReadingCard` 更新阅读卡，通过 `Library.StartAnalysis` 生成完整报告。方法立即返回任务状态，工作由 Go 后台继续执行。`Library.Import` 与 `Library.Analyze` 保留同步返回文章的方式，供命令行验证使用，并复用同一个任务管理与业务过程。
 
 模型响应必须具有规定的 JSON 字段，阅读建议只接受 `read`、`skim`、`skip`。对应界面文字为精读、略读、跳过。
 
-文章分析提示词保存在 `internal/model/client.go` 的 `analysisInstruction` 常量中，作为 `system` 消息发送。`docs/article-analysis-prompt.md` 保存对应全文，修改时保持两处一致并重新构建。输出使用 `markdown`、`readingVerdict`、`reason`、`evidence` 四个顶层字段。
+文章分析提示词保存在 `internal/model/prompts/article-analysis.md`，由 `go:embed` 在编译期嵌入 `client.go` 的 `analysisInstruction` 变量，作为 `system` 消息发送。修改后需要重新构建。输出使用 `markdown`、`readingVerdict`、`reason`、`evidence`、`classification`、`assessment` 六个顶层字段。`AnalyzeReading` 检查阅读评价内容，并随结果保存 `mode` 和 `readingContext`；旧报告继续按原有结构读取。
 
 报告先给出阅读建议，再说明核心摘要、实现机制与方法、证据与局限、阅读与尝试建议。提示词区分实现教程、原理设计和研究文章的评价依据，要求解释首次出现的重要术语，并根据实际图片输入决定图像分析范围。主题和文章类型保存在报告正文中；输出继续由 `parseReport` 执行结构与引文检查。
 
@@ -55,15 +55,45 @@ SQLite 文件名为 `insightlens.db`。数据库启用外键、WAL 和同步写�
 
 ## 阅读馆首页与收藏
 
-`favorites` 表使用 `article_id` 作为主键并关联 `articles`，保存收藏时间。收藏独立于文章内容 JSON 和模型报告，修改收藏不会改变 `contentHash`。启动时使用 `CREATE TABLE IF NOT EXISTS` 增加收藏表，数据库版本为 2，已有文章和分析继续保留。删除文章通过外键同时删除收藏关联。
+`favorites` 表使用 `article_id` 作为主键并关联 `articles`，保存收藏时间。收藏独立于文章内容 JSON 和模型报告，修改收藏不会改变 `contentHash`。删除文章通过外键同时删除收藏关联。
 
 `Library.SetFavorite(articleID, favorited)` 在事务中检查文章存在后设置收藏状态，重复设置保持相同结果。`Entry.favorited` 返回文章状态，`HistoryItem.favorited` 与 `favoritedAt` 支持首页和历史列表。完成保存后写入应用日志。
 
-`frontend/src/LibraryHome.tsx` 根据历史记录展示收藏文章、收藏来源、最近导入和数量统计。首页按收藏时间倒序排列，收藏搜索匹配标题和作者。`App.tsx` 使用 `home`、`reader`、`import` 区分页面；返回首页时清除当前文章与任务选择，并递增页面编号，使已经发出的文章请求无法改变首页。任务订阅继续工作，完成任务后仍会更新历史列表。
+`frontend/src/LibraryHome.tsx` 提供全部文章、我的收藏、待分析、未分类四个文章范围及对应数量，收藏来源按需展开。所有范围使用同一个文章列表，支持最近导入、最早导入与标题排序，列表提供直接收藏操作。
+
+`App.tsx` 使用 `home`、`reader`、`import` 区分页面；返回首页时清除当前文章与任务选择，并递增页面编号，使已经发出的文章请求无法改变首页。筛选与排序状态由 `App.tsx` 持有，打开文章时记录列表滚动位置，返回列表时恢复。任务订阅继续工作，完成任务后仍会更新历史列表。
 
 收藏操作完成后重新读取当前文章和历史列表；保存期间暂缓任务引起的文章更新。统计只根据已有文章、分析报告和收藏记录计算。
 
+## 文章分类与检索
+
+主题选项由 `internal/domain/classification.go` 的 `Categories` 提供，界面通过 `Library.Categories` 读取，模型输入包含同一组选项。主题包括人工智能、软件开发、系统架构、数据与数据库、网络与安全、开发与运维、技术产品与行业、其他主题。每篇文章只有一个主要主题，模型同时提供 1 至 5 个关键词标签。
+
+完整报告中的 `classification` 包含 `category` 和 `tags`。`parseReport` 检查主题、标签数量、字符长度及重复项，再进行原文引用检查。`SaveAnalysis` 在同一事务中保存报告与分类，无效结果整体返回错误。
+
+`article_classifications` 表以 `article_id` 为主键，保存主题、标签 JSON 与手动选择标记，关联文章并级联删除。数据库版本为 5，启动时创建缺少的表，已有文章和报告继续保留。`Entry.classification` 与 `HistoryItem.classification` 返回当前分类，空主题表示尚未分类。
+
+`Library.StartClassification` 使用已有正文单独生成分类，提示词保存在 `internal/model/prompts/article-classification.md`。任务类型为 `classify`，与报告分析共用模型并发上限，支持排队、取消和重复文章检查。保存时核对文章版本，原文、收藏和历史报告继续保留。
+
+`Library.SetCategory` 支持手动修改主题并保留现有标签。手动选择后，普通报告分析继续保留当前分类；明确执行重新智能分类时，用新的模型结果替换主题和标签。存在运行或等待中的文章任务时，手动修改返回明确错误。
+
+`frontend/src/articleFilters.ts` 定义文章范围、筛选数据与排序逻辑。待分析依据 `analysisCount === 0` 判断，未分类依据空主题判断；结果数量显示当前条件的匹配数与范围内的文章总数。
+
+`frontend/src/ArticleBrowser.tsx` 支持关键词、主题、阅读建议与具体标签组合查找。关键词包含标题、作者、阅读建议理由、主题名称和标签；点击标签后按完整标签名称匹配，不区分英文字母大小写。已选条件可以分别移除，清除筛选保留当前范围与排序。未分类文章可以单独或批量提交分类，已有任务使用同一后台列表展示。
+
+## 阅读操作
+
+阅读页面隐藏导入表单，已有后台任务与当前文章思考文本继续展示。`reader-chrome` 使用 `position: sticky`，使阅读页签、收藏、分析、返回列表、字号与专注阅读操作在滚动时保持可用。
+
+`readingSize` 控制正文的 14、16、19 像素字号，代码字号随正文比例调整。`readerFocused` 隐藏侧栏与顶部导航，工具栏和 Escape 均可退出专注阅读。`Ctrl+K` 返回首页并聚焦搜索输入框，设置窗口打开期间由窗口处理键盘操作。这些界面状态保存在当前应用内存中。
+
+界面组织与开源项目参考记录在 [前端设计](frontend-design.md)。
+
 ## 配置与凭据
+
+阅读目标、反馈、正文检索和多篇比较的接口、存储结构、边界与 review 路径记录在 [阅读功能开发说明](reading-workflows.md)。
+
+阅读页面的问答、对话保存、上下文范围与取消机制记录在 [文章阅读助手](article-assistant.md)。
 
 Go 使用 `godotenv` 读取 `.env`，同名进程环境变量优先。API key 不进入前端数据结构，不写入 SQLite，不包含在日志和 HTTP 错误响应展示中。
 
@@ -81,9 +111,13 @@ Go 使用 `godotenv` 读取 `.env`，同名进程环境变量优先。API key �
 
 模型请求分别限制响应头等待时间和每次阻塞读取时间。空闲超时通过 `context.WithCancelCause` 记录取消原因，读取结束前等待已经启动的超时回调完成。用户取消保持 `context.Canceled`，分析总时长由任务取消控制。
 
-`frontend/src/useTasks.ts` 按任务分别接收状态与思考文本，`TaskList.tsx` 显示任务列表及取消操作。阅读区域只显示当前文章的思考文本。后台状态变化后重新读取文章与历史，使用阅读选择和请求序号检查，保证结果归属于对应文章，并保留用户的阅读选择。
+`frontend/src/useTasks.ts` 按任务分别接收状态与思考文本，`TaskList.tsx` 显示导入、分析、分类的任务种类、进度及取消操作。任务区域支持展开和收起；用户尚未手动调整时，存在进行中或失败任务会展开，其余状态收起。阅读区域只显示当前文章的思考文本。后台状态变化后重新读取文章与历史，使用阅读选择和请求序号检查，保证结果归属于对应文章，并保留用户的阅读选择。
 
 思考面板仅在距离底部不超过 24 px 时跟随输出。向上阅读期间保留当前位置，返回底部后恢复跟随；切换任务时重新启用跟随。思考文本保存在当前界面内存中，任务结束时清除，不保存到 SQLite。
+
+## 设置入口
+
+`frontend/src/App.tsx` 中的 `ModelConfiguration` 提供侧栏底部的「设置」按钮，使用原生 `dialog` 展示模型与存储信息。配置通过 `Library.Configuration` 读取；重新读取失败时，错误显示在设置窗口内。窗口支持关闭按钮和 Escape，关闭后恢复入口焦点，当前文章、阅读页签和导入内容继续保留。
 
 ## 应用日志
 
