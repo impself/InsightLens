@@ -3,7 +3,13 @@ import { Check, ChevronDown, LoaderCircle, X } from "lucide-react";
 import { taskFinished } from "./useTasks";
 import type { ClientTask } from "./useTasks";
 
-const taskLabels = { import: "导入文章", analyze: "深入分析", classify: "智能分类", card: "生成阅读卡", research: "问题检索", compare: "文章比较", chat: "阅读助手" };
+const taskLabels = { import: "导入文章", analyze: "深入分析", classify: "智能分类", card: "生成阅读卡", research: "问题检索", compare: "文章比较", chat: "阅读助手", profile: "阅读画像", topic_qa: "专题问答", novelty: "新增阅读价值" };
+
+function resultLabel(task: ClientTask): string {
+  if (task.kind === "profile") return "查看画像建议";
+  if (task.topicId) return "查看专题分析";
+  return "查看资料分析";
+}
 
 function TaskIcon({ task }: { task: ClientTask }) {
   if (!taskFinished(task)) return <LoaderCircle size={15} className="spinning" aria-hidden="true" />;
@@ -35,7 +41,7 @@ export function TaskList({ tasks, onOpen, onResult, onCancel, onDismiss }: {
             {task.error && <p role="alert" data-testid={task.articleId ? "analysis-error" : "import-error"}>{task.error}</p>}
           </div>
           <div className="task-item-actions">
-            {task.resultId && task.kind !== "chat" && <button className="text-button" data-testid="open-task-result" onClick={() => onResult(task.id)}>查看资料分析</button>}
+            {task.resultId && task.kind !== "chat" && <button className="text-button" data-testid="open-task-result" onClick={() => onResult(task.id)}>{resultLabel(task)}</button>}
             {task.articleId && <button className="text-button" data-testid="open-task-article" onClick={() => onOpen(task.articleId)}>查看文章</button>}
             {taskFinished(task)
               ? <button className="icon-button" aria-label="移除任务提示" onClick={() => onDismiss(task.id)}><X size={14} /></button>

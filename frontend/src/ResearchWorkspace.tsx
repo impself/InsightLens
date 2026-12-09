@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { ArrowLeft, Quote, Search } from "lucide-react";
-import { Library } from "./library";
+import { errorMessage, Library } from "./library";
 import type { HistoryItem, ResearchItem, ResearchReport, SourcePassage, SourceSearch } from "./library";
 
 interface ResearchWorkspaceProps {
@@ -32,7 +32,7 @@ export function ResearchWorkspace({ history, selectedIDs, reportID, completedTas
 
   useEffect(() => {
     let active = true;
-    void Library.researchHistory().then((items) => { if (active) setReports(items); }).catch((error: unknown) => { if (active) setError(String(error)); });
+    void Library.researchHistory().then((items) => { if (active) setReports(items); }).catch((error: unknown) => { if (active) setError(errorMessage(error)); });
     return () => { active = false; };
   }, [completedTasks]);
 
@@ -45,7 +45,7 @@ export function ResearchWorkspace({ history, selectedIDs, reportID, completedTas
     setError("");
     if (reportID) void Library.research(reportID).then((result) => {
       if (active) { setReport(result); setQuestion(result.question); }
-    }).catch((error: unknown) => { if (active) setError(String(error)); });
+    }).catch((error: unknown) => { if (active) setError(errorMessage(error)); });
     return () => { active = false; };
   }, [reportID]);
 
@@ -59,7 +59,7 @@ export function ResearchWorkspace({ history, selectedIDs, reportID, completedTas
       const found = await Library.searchSources(question.trim());
       if (request === localRequest.current) setLocal(found);
     } catch (error) {
-      if (request === localRequest.current) setError(error instanceof Error ? error.message : String(error));
+      if (request === localRequest.current) setError(errorMessage(error));
     } finally {
       if (request === localRequest.current) setSearching(false);
     }
@@ -85,19 +85,18 @@ export function ResearchWorkspace({ history, selectedIDs, reportID, completedTas
   }
 
   return <section className="research-workspace" data-testid="research-workspace">
-    <header><button className="text-button" onClick={onBack}><ArrowLeft size={14} />返回文章列表</button><h1>查找资料与比较文章</h1><p>通过关键词查找完整正文，或让模型根据保存的原文回答问题。</p></header>
+    <header><button className="text-button" onClick={onBack}><ArrowLeft size={14} />返回文章列表</button><h1>资料检索与文章比较</h1></header>
     <form className="research-form" onSubmit={(event) => { event.preventDefault(); start(); }}>
-      <label>要解决的问题或正文关键词<textarea data-testid="research-question" rows={3} maxLength={2000} value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="例如：哪些文章介绍了多个任务的验证方法？" /></label>
-      <label className="research-scope">分析范围<select data-testid="research-scope" value={compare ? "compare" : "research"} onChange={(event) => setCompare(event.target.value === "compare")}><option value="research">从全部已保存正文检索</option><option value="compare" disabled={selected.length < 2}>比较已选择的 {selected.length} 篇文章</option></select></label>
+      <label>问题或关键词<textarea data-testid="research-question" rows={3} maxLength={2000} value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="输入你想跨文章查找的问题，或要搜索的关键词…" /></label>
+      <label className="research-scope">检索范围<select data-testid="research-scope" value={compare ? "compare" : "research"} onChange={(event) => setCompare(event.target.value === "compare")}><option value="research">全部已保存文章</option><option value="compare" disabled={selected.length < 2}>仅对比已勾选的 {selected.length} 篇文章</option></select></label>
       {compare && <ul className="research-selection">{selected.map((item) => <li key={item.id}>{item.title}</li>)}</ul>}
-      <div className="research-form-actions"><button className="primary-button" type="submit" data-testid="start-research" disabled={!question.trim() || busy || !available || (compare && selected.length < 2)}><Search size={15} />{compare ? "比较选中文章" : "按问题查找"}</button><button className="secondary-button" type="button" data-testid="search-sources" onClick={() => void search()} disabled={!question.trim() || question.trim().length > 200 || searching}>仅查找正文关键词</button></div>
-      <p className="research-help">关键词检索在本机执行；按问题查找会将问题交给模型生成关键词，再分析命中的原文。文章比较会发送所选文章的正文。默认不联网核查外部资料。</p>
+      <div className="research-form-actions"><button className="primary-button" type="submit" data-testid="start-research" disabled={!question.trim() || busy || !available || (compare && selected.length < 2)}><Search size={15} />{compare ? "AI 对比选中文章" : "AI 检索并回答"}</button><button className="secondary-button" type="button" data-testid="search-sources" onClick={() => void search()} disabled={!question.trim() || question.trim().length > 200 || searching}>仅搜原文关键词</button></div>
     </form>
     {error && <p role="alert" className="error-message">{error}</p>}
-    {searching && <p role="status">正在查询本机正文</p>}
-    {busy && <p className="research-processing" role="status">正在处理资料，可查看上方任务进度，或继续阅读其他文章。</p>}
-    {local && <section className="source-search-results" data-testid="source-search-results"><h2>正文匹配 · {local.total} 处</h2><p>每篇最多显示六处，合计最多六十处。</p>{local.passages.length === 0 && <p>没有找到匹配正文，可以更换具体关键词。</p>}{local.passages.map((source) => <article key={`${source.articleId}:${source.blockId}`}><h3>{source.title}</h3><blockquote>{source.text}</blockquote>{sourceButton(source, "打开对应原文")}</article>)}</section>}
-    {!local && report && <article className="research-report" data-testid="research-report"><header><span>{report.kind === "compare" ? "文章比较" : "问题检索"}</span><h2>{report.question}</h2><p>{report.modelName} · {new Date(report.createdAt).toLocaleString("zh-CN")}</p><p>本次提供 {report.sourceCount} 处原文，正文匹配合计 {report.totalMatches} 处。{report.keywords.length > 0 && `关键词：${report.keywords.join("、")}`}</p></header><div className="markdown-content"><Markdown skipHtml remarkPlugins={[remarkGfm]} components={{ img: () => null, table: ({ children }) => <div className="table-scroll"><table>{children}</table></div> }}>{report.markdown}</Markdown></div><section className="research-references"><h3>原文依据 · {report.references.length} 处</h3>{report.references.map((reference, index) => <article key={`${reference.articleId}:${reference.blockId}:${index}`}><h4>依据 {index + 1} · {reference.title}</h4><blockquote>{reference.quote}</blockquote><p>{reference.note}</p>{sourceButton(reference, "查看原文位置")}</article>)}</section></article>}
-    <details className="research-history" open><summary>已保存的问题与比较 · {reports.length} 项</summary>{reports.length === 0 && <p>生成结果后，会在这里保留原文依据与回答。</p>}<ul>{reports.map((item) => <li key={item.id}><button data-testid="research-history-item" aria-pressed={reportID === item.id} onClick={() => selectReport(item.id)}>{item.kind === "compare" ? "文章比较" : "问题检索"} · {item.question}</button><time>{new Date(item.createdAt).toLocaleDateString("zh-CN")}</time></li>)}</ul></details>
+    {searching && <p role="status">正在检索本机原文…</p>}
+    {busy && <p className="research-processing" role="status">AI 正在分析资料，可在上方查看进度，也可先去阅读其他文章。</p>}
+    {local && <section className="source-search-results" data-testid="source-search-results"><h2>匹配片段 · {local.total} 处</h2>{local.passages.length === 0 && <p>未找到匹配的原文片段，试试换个更具体的关键词。</p>}{local.passages.map((source) => <article key={`${source.articleId}:${source.blockId}`}><h3>{source.title}</h3><blockquote>{source.text}</blockquote>{sourceButton(source, "打开对应原文")}</article>)}</section>}
+    {!local && report && <article className="research-report" data-testid="research-report"><header><span>{report.kind === "compare" ? "文章对比" : "AI 检索问答"}</span><h2>{report.question}</h2><p>{report.modelName} · {new Date(report.createdAt).toLocaleString("zh-CN")} · 基于 {report.sourceCount} 处原文{report.keywords.length > 0 ? `（关键词：${report.keywords.join("、")}）` : ""}</p></header><div className="markdown-content"><Markdown skipHtml remarkPlugins={[remarkGfm]} components={{ img: () => null, table: ({ children }) => <div className="table-scroll"><table>{children}</table></div> }}>{report.markdown}</Markdown></div><section className="research-references"><h3>原文依据 · {report.references.length} 处</h3>{report.references.map((reference, index) => <article key={`${reference.articleId}:${reference.blockId}:${index}`}><h4>依据 {index + 1} · {reference.title}</h4><blockquote>{reference.quote}</blockquote><p>{reference.note}</p>{sourceButton(reference, "查看原文位置")}</article>)}</section></article>}
+    {reports.length > 0 && <details className="research-history" open><summary>历史检索与对比 · {reports.length} 项</summary><ul>{reports.map((item) => <li key={item.id}><button data-testid="research-history-item" aria-pressed={reportID === item.id} onClick={() => selectReport(item.id)}>{item.kind === "compare" ? "文章对比" : "问题检索"} · {item.question}</button><time>{new Date(item.createdAt).toLocaleDateString("zh-CN")}</time></li>)}</ul></details>}
   </section>;
 }

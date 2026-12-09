@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Library } from "./library";
-import type { Article, Task } from "./library";
+import { errorMessage, Library } from "./library";
+import type { Article, ChatSelection, Task } from "./library";
 
 export interface ClientTask extends Task {
   reasoning: string;
   streamSeq: number;
   canceling: boolean;
+  selection?: ChatSelection;
 }
 
 export function taskFinished(task: Task): boolean {
@@ -16,7 +17,7 @@ export function taskFinished(task: Task): boolean {
 export function useTasks(onError: (message: string) => void) {
   const [tasks, setTasks] = useState<Record<string, ClientTask>>({});
   const dismissed = useRef(new Set<string>());
-  const applyTask = useCallback((task: Task) => {
+  const applyTask = useCallback((task: Task & { selection?: ChatSelection }) => {
     setTasks((current) => {
       const previous = current[task.id];
       if (dismissed.current.has(task.id) || (previous && previous.seq >= task.seq)) return current;
@@ -29,6 +30,7 @@ export function useTasks(onError: (message: string) => void) {
           reasoning: taskFinished(task) ? "" : previous?.reasoning ?? "",
           streamSeq: previous?.streamSeq ?? 0,
           canceling: taskFinished(task) ? false : previous?.canceling ?? false,
+          selection: task.selection ?? previous?.selection,
         },
       };
     });
@@ -51,7 +53,7 @@ export function useTasks(onError: (message: string) => void) {
     void Library.tasks().then((items) => {
       if (active) items.forEach(applyTask);
     }).catch((error: unknown) => {
-      if (active) onError(error instanceof Error ? error.message : String(error));
+      if (active) onError(errorMessage(error));
     });
     return () => {
       active = false;
@@ -60,11 +62,11 @@ export function useTasks(onError: (message: string) => void) {
     };
   }, [applyTask, onError]);
 
-  function submit(task: Omit<Task, "id" | "stage" | "message" | "error" | "seq">, start: (id: string) => Promise<Task>): string {
+  function submit(task: Omit<Task, "id" | "stage" | "message" | "error" | "seq"> & { selection?: ChatSelection }, start: (id: string) => Promise<Task>): string {
     const id = crypto.randomUUID();
     applyTask({ ...task, id, stage: "submitting", message: "正在提交任务", error: "", seq: 0 });
     void start(id).then(applyTask).catch((error: unknown) => {
-      applyTask({ ...task, id, stage: "failed", message: "任务提交失败", error: error instanceof Error ? error.message : String(error), seq: 1 });
+      applyTask({ ...task, id, stage: "failed", message: "任务提交失败", error: errorMessage(error), seq: 1 });
     });
     return id;
   }
@@ -85,8 +87,20 @@ export function useTasks(onError: (message: string) => void) {
     return submit({ kind: articleIDs.length ? "compare" : "research", sourceUrl: "", articleId: "", title: question }, (id) => Library.startResearch(id, question, articleIDs));
   }
 
-  function submitChat(article: Article, analysisID: string, question: string): string {
-    return submit({ kind: "chat", sourceUrl: article.sourceUrl, articleId: article.id, title: question }, (id) => Library.startChat(id, article.id, analysisID, question));
+  function submitReaderInsight(): string {
+    return submit({ kind: "profile", sourceUrl: "", articleId: "", title: "个人阅读画像" }, (id) => Library.startReaderInsight(id));
+  }
+
+  function submitTopicQuestion(topicID: string, question: string): string {
+    return submit({ kind: "topic_qa", topicId: topicID, sourceUrl: "", articleId: "", title: question }, (id) => Library.startTopicQuestion(id, topicID, question));
+  }
+
+  function submitNovelty(topicID: string, articleID: string): string {
+    return submit({ kind: "novelty", topicId: topicID, sourceUrl: "", articleId: articleID, title: "新增阅读价值判断" }, (id) => Library.startNovelty(id, topicID, articleID));
+  }
+
+  function submitChat(article: Article, analysisID: string, question: string, selection?: ChatSelection): string {
+    return submit({ kind: "chat", sourceUrl: article.sourceUrl, articleId: article.id, title: question, selection }, (id) => Library.startChat(id, { articleId: article.id, contentHash: article.contentHash, analysisId: analysisID, question, selection }));
   }
 
   function submitClassification(article: Pick<Article, "id" | "title" | "sourceUrl">): string {
@@ -112,5 +126,5 @@ export function useTasks(onError: (message: string) => void) {
     });
   }
 
-  return { tasks: Object.values(tasks), submitImport, submitAnalysis, submitReadingCard, submitResearch, submitChat, submitClassification, cancel, dismiss };
+  return { tasks: Object.values(tasks), submitImport, submitAnalysis, submitReadingCard, submitResearch, submitChat, submitReaderInsight, submitTopicQuestion, submitNovelty, submitClassification, cancel, dismiss };
 }

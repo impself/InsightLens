@@ -1,5 +1,8 @@
 import type { RefObject } from "react";
-import { Bookmark, Check, ChevronDown } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ArrowUpRight, Bookmark, Check, ChevronDown, FilePenLine, FolderOpen, UserRound } from "lucide-react";
+import { errorMessage, Library } from "./library";
+import type { ReaderProfile } from "./library";
 import type { Category, HistoryItem } from "./library";
 import { ArticleBrowser } from "./ArticleBrowser";
 import { collectionItems, collectionLabels } from "./articleFilters";
@@ -22,6 +25,12 @@ interface LibraryHomeProps {
   selectedIDs: string[];
   onSelectionChange: (ids: string[]) => void;
   onResearch: () => void;
+  onOpenAgent: (quickPrompt?: string) => void;
+  onBatchCard: (ids: string[]) => void;
+  personalRevision: number;
+  onOpenNotes: () => void;
+  onOpenProfile: () => void;
+  onOpenTopics: () => void;
 }
 
 const collections: LibraryCollection[] = ["all", "favorites", "unanalyzed", "unclassified"];
@@ -29,6 +38,14 @@ const statisticIDs = { all: "stat-total", favorites: "stat-favorites", unanalyze
 
 export function LibraryHome(props: LibraryHomeProps) {
   const { history, loading, filters, onFiltersChange } = props;
+  const [profile, setProfile] = useState<ReaderProfile>();
+  const [profileError, setProfileError] = useState("");
+  const historyRevision = history.map((item) => `${item.id}:${item.analysisCount}:${item.favorited}:${item.classification.category}`).join(":");
+  useEffect(() => {
+    let active = true;
+    void Library.readerProfile().then((profile) => { if (active) { setProfile(profile); setProfileError(""); } }).catch((error: unknown) => { if (active) setProfileError(errorMessage(error)); });
+    return () => { active = false; };
+  }, [historyRevision, props.personalRevision]);
   const analyzed = history.filter((item) => item.analysisCount > 0).length;
   const sources = new Map<string, number>();
   for (const item of history.filter((item) => item.favorited)) {
@@ -40,8 +57,8 @@ export function LibraryHome(props: LibraryHomeProps) {
   return (
     <section className="library-home" aria-labelledby="library-home-heading" aria-busy={loading} data-testid="library-home">
       <header className="home-heading">
-        <div><span className="section-caption">个人阅读资料库</span><h1 id="library-home-heading">我的阅读馆</h1><p>查找收藏的内容，继续理解值得阅读的文章。</p></div>
-        <span className="library-analysis-count"><Check size={14} aria-hidden="true" />已有分析 <strong data-testid="stat-analyzed">{loading ? "—" : analyzed}<span>篇</span></strong></span>
+        <div><h1 id="library-home-heading">我的阅读馆</h1></div>
+        <span className="library-analysis-count"><Check size={14} aria-hidden="true" />已分析 <strong data-testid="stat-analyzed">{loading ? "—" : analyzed}<span>篇</span></strong></span>
       </header>
       <nav className="collection-tabs" aria-label="文章范围">
         {collections.map((collection) => (
@@ -50,12 +67,17 @@ export function LibraryHome(props: LibraryHomeProps) {
           </button>
         ))}
       </nav>
+      <div className="home-personal-links">
+        <button data-testid="home-notes-link" onClick={props.onOpenNotes}><span className="home-personal-icon"><FilePenLine size={18} /></span><div><strong>阅读笔记<span>{profile?.statistics.notes ?? "—"} 条</span></strong><p>{profile && (profile.statistics.openQuestions + profile.statistics.openActions) > 0 ? `${profile.statistics.openQuestions + profile.statistics.openActions} 项疑问或实践待处理` : "心得、疑问与实践任务"}</p></div><ArrowUpRight size={16} /></button>
+        <button data-testid="home-profile-link" onClick={props.onOpenProfile}><span className="home-personal-icon"><UserRound size={18} /></span><div><strong>个人画像<span>{profile?.statistics.revisit ?? "—"} 篇待回顾</span></strong><p>{profile?.preferences.goal || "阅读目标与知识分布"}</p></div><ArrowUpRight size={16} /></button>
+        <button data-testid="home-topics-link" onClick={props.onOpenTopics}><span className="home-personal-icon"><FolderOpen size={18} /></span><div><strong>专题工作台</strong><p>按主题聚合文章、对比新知与记录实操</p></div><ArrowUpRight size={16} /></button>
+      </div>
+      {profileError && <p className="error-message" role="alert">{profileError}</p>}
       <ArticleBrowser {...props} />
-      <details className="collection-sources">
-        <summary><span><Bookmark size={14} aria-hidden="true" />收藏来源</span><ChevronDown size={14} aria-hidden="true" /></summary>
-        <p>按收藏文章的作者统计，显示数量最多的五个来源。</p>
-        {favoriteSources.length > 0 ? <ul className="favorite-sources">{favoriteSources.map(([name, count]) => <li key={name}><span>{name}</span><strong>{count} 篇</strong></li>)}</ul> : <p>收藏文章后，可以在这里查看来源。</p>}
-      </details>
+      {favoriteSources.length > 0 && <details className="collection-sources">
+        <summary><span><Bookmark size={14} aria-hidden="true" />常读收藏来源</span><ChevronDown size={14} aria-hidden="true" /></summary>
+        <ul className="favorite-sources">{favoriteSources.map(([name, count]) => <li key={name}><span>{name}</span><strong>{count} 篇</strong></li>)}</ul>
+      </details>}
     </section>
   );
 }

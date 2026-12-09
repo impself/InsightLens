@@ -28,6 +28,8 @@ type Config struct {
 	MaxTotalImageBytes    int
 	MaxConcurrentImports  int
 	MaxConcurrentAnalyses int
+	ChatContextCharacters int
+	ChatMaxOutputTokens   int
 }
 
 // Load 从 envPath 读取 .env（允许文件不存在），合并环境变量并校验全部配置。
@@ -88,6 +90,8 @@ func Load(envPath string) (Config, error) {
 		{"MAX_TOTAL_IMAGE_BYTES", 25 * 1024 * 1024, 100 * 1024 * 1024, &result.MaxTotalImageBytes},
 		{"MAX_CONCURRENT_IMPORTS", 2, 16, &result.MaxConcurrentImports},
 		{"MAX_CONCURRENT_ANALYSES", 2, 16, &result.MaxConcurrentAnalyses},
+		{"CHAT_CONTEXT_CHARACTERS", 24000, 120000, &result.ChatContextCharacters},
+		{"CHAT_MAX_OUTPUT_TOKENS", 16384, 65536, &result.ChatMaxOutputTokens},
 	}
 	for _, setting := range settings {
 		parsed, err := integer(value(setting.name), setting.defaultVal, setting.maximum)
@@ -95,6 +99,9 @@ func Load(envPath string) (Config, error) {
 			return Config{}, fmt.Errorf("%s：%w", setting.name, err)
 		}
 		*setting.target = parsed
+	}
+	if result.ChatContextCharacters < 4000 {
+		return Config{}, fmt.Errorf("CHAT_CONTEXT_CHARACTERS 必须填写 4000 至 120000 的整数")
 	}
 	seconds, err := integer(value("REQUEST_TIMEOUT_SECONDS"), 180, 1800)
 	if err != nil {

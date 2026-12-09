@@ -1,6 +1,6 @@
 # 开发说明
 
-更新日期：2026-10-28。
+更新日期：2026-11-02。
 
 ## 修改与 review
 
@@ -71,7 +71,7 @@ SQLite 文件名为 `insightlens.db`。数据库启用外键、WAL 和同步写�
 
 完整报告中的 `classification` 包含 `category` 和 `tags`。`parseReport` 检查主题、标签数量、字符长度及重复项，再进行原文引用检查。`SaveAnalysis` 在同一事务中保存报告与分类，无效结果整体返回错误。
 
-`article_classifications` 表以 `article_id` 为主键，保存主题、标签 JSON 与手动选择标记，关联文章并级联删除。数据库版本为 5，启动时创建缺少的表，已有文章和报告继续保留。`Entry.classification` 与 `HistoryItem.classification` 返回当前分类，空主题表示尚未分类。
+`article_classifications` 表以 `article_id` 为主键，保存主题、标签 JSON 与手动选择标记，关联文章并级联删除。数据库版本为 7，启动时创建缺少的表，已有文章和报告继续保留。`Entry.classification` 与 `HistoryItem.classification` 返回当前分类，空主题表示尚未分类。
 
 `Library.StartClassification` 使用已有正文单独生成分类，提示词保存在 `internal/model/prompts/article-classification.md`。任务类型为 `classify`，与报告分析共用模型并发上限，支持排队、取消和重复文章检查。保存时核对文章版本，原文、收藏和历史报告继续保留。
 
@@ -118,6 +118,26 @@ Go 使用 `godotenv` 读取 `.env`，同名进程环境变量优先。API key �
 ## 设置入口
 
 `frontend/src/App.tsx` 中的 `ModelConfiguration` 提供侧栏底部的「设置」按钮，使用原生 `dialog` 展示模型与存储信息。配置通过 `Library.Configuration` 读取；重新读取失败时，错误显示在设置窗口内。窗口支持关闭按钮和 Escape，关闭后恢复入口焦点，当前文章、阅读页签和导入内容继续保留。
+
+## 阅读助手的上下文与记忆
+
+`Library.StartChat(taskID, request)` 接收文章编号和内容版本、当前报告编号、问题与可选原文引文。服务读取该文章的已完成问答、确认记忆与当前阅读设置，使用现有 GSE 分词后交给 `model.Chat`。`chat_context.go` 按字符容量选择输入，`chat_retrieval.go` 负责历史相关性、连续摘录和原文优先顺序，`chat.go` 发送模型请求并复用原文引用校验。
+
+记忆保存于 `article_chat_memories`，关联当前文章版本和来源问答。`SaveChatMemory` 在事务内核对来源、数量、类型与内容；已有记录编辑时保留来源和创建时间。活动问答期间，服务使用任务互斥锁保护记忆修改与清空操作的顺序。新问答保存容量统计、使用的历史编号、明确反馈与记忆快照。
+
+`SelectionAction.tsx` 将原文选中文字对应回连续原文；`ArticleMemories.tsx` 提供确认、编辑与删除；`ChatContextDetails.tsx` 展示本次使用范围与来源跳转。用户流程、限制与字段说明见 `docs/article-assistant.md`。
+
+## 个人画像与阅读笔记
+
+个人画像、阅读状态和独立笔记的接口、存储、模型输入与界面说明见 `docs/personal-reading.md`。笔记修改检查 `revision`，画像兴趣建议需要用户保存确认后使用。`profile` 任务与其他模型任务共用并发容量和取消机制。
+
+## 专题与实践验证
+
+专题设置与资料关联使用 `reading_topics`、`topic_articles` 和 `topic_notes`。同一篇文章和笔记可以关联多个专题，笔记关联操作同时添加来源文章。`TopicWorkspace` 提供计数与关联编号；`NoteQuery.topicId` 限定笔记查询范围。
+
+`StartTopicQuestion` 和 `StartNovelty` 提交 `topic_qa`、`novelty` 任务，共用现有并发容量和流式处理。任务携带 `TopicID`，同一专题的模型请求保持顺序；活动请求期间保护专题设置和成员范围。`model.PrepareTopicContext` 选择原文，`model.TopicAnalysis` 发送请求并校验返回，`topic_reports` 保存资料范围与结果。模型请求仅从服务器读取的专题成员构建，保存时检查版本。
+
+`practice_runs` 保存每次实践尝试，关联 action 笔记并检查 `revision`。确认通过要求完整记录、证据与明确确认；个人画像和专题按具有通过记录的任务去重计数。任务完成状态独立保存。详细字段、输入容量、阅读价值类型与交互规则见 [专题与实践验证](topics-practice.md)。
 
 ## 应用日志
 

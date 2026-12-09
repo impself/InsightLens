@@ -10,3 +10,7 @@ frontend/dist/
 *.db-wal
 *.exe
 data/
+
+# 本地 AI 工具状态与缓存，含机器相关路径，不入库
+.codex/
+.impeccable/

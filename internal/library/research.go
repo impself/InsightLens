@@ -1,16 +1,15 @@
 package library
 
 import (
+	"cmp"
 	"context"
 	"fmt"
-	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
-	"insightlens/internal/config"
 	"insightlens/internal/domain"
-	"insightlens/internal/model"
 )
 
 func (l *Library) SearchSources(ctx context.Context, query string) (domain.SourceSearch, error) {
@@ -37,8 +36,8 @@ func (l *Library) StartResearch(ctx context.Context, taskID, question string, ar
 	}
 	kind := "research"
 	if len(articleIDs) > 0 {
-		if len(articleIDs) < 2 || len(articleIDs) > 5 {
-			return domain.Task{}, fmt.Errorf("文章比较需要选择二至五篇文章")
+		if len(articleIDs) < 2 || len(articleIDs) > 12 {
+			return domain.Task{}, fmt.Errorf("文章比较需要选择二至十二篇文章")
 		}
 		seen := make(map[string]bool)
 		for _, id := range articleIDs {
@@ -49,12 +48,9 @@ func (l *Library) StartResearch(ctx context.Context, taskID, question string, ar
 		}
 		kind = "compare"
 	}
-	settings, err := config.Load(l.envPath)
+	settings, err := l.loadModelSettings()
 	if err != nil {
 		return domain.Task{}, err
-	}
-	if missing := settings.Missing(); len(missing) > 0 {
-		return domain.Task{}, fmt.Errorf("请在 .env 中配置 %s，然后重新读取配置", strings.Join(missing, "、"))
 	}
 	return l.tasks.start(ctx, domain.Task{ID: taskID, Kind: kind, Title: question}, func(taskCtx context.Context, id string) error {
 		release, err := l.tasks.acquire(taskCtx, id, kind)
@@ -62,7 +58,7 @@ func (l *Library) StartResearch(ctx context.Context, taskID, question string, ar
 			return err
 		}
 		defer release()
-		client, err := model.New(&http.Client{Timeout: settings.RequestTimeout}, settings.BaseURL, settings.APIKey, settings.ModelName)
+		client, err := newModelClient(settings)
 		if err != nil {
 			return err
 		}
@@ -81,6 +77,7 @@ func (l *Library) StartResearch(ctx context.Context, taskID, question string, ar
 				return err
 			}
 			report.TotalMatches = len(passages)
+			passages = trimComparePassages(passages, question, articleIDs, 96000)
 		} else {
 			terms, err := client.SearchTerms(taskCtx, question, batcher.Add)
 			if err != nil {
@@ -118,4 +115,79 @@ func (l *Library) StartResearch(ctx context.Context, taskID, question string, ar
 		l.tasks.update(id, func(task *domain.Task) { task.ResultID = id })
 		return nil
 	})
+}
+
+// trimComparePassages 在多篇文章总字数超过预算时，按问题相关性为每篇文章保底保留核心完整段落，避免超出模型上下文。
+func trimComparePassages(passages []domain.SourcePassage, question string, articleIDs []string, maxChars int) []domain.SourcePassage {
+	total := 0
+	for _, p := range passages {
+		total += utf8.RuneCountInString(p.Text)
+	}
+	if total <= maxChars {
+		return passages
+	}
+	terms, err := expandSearchTerms([]string{question})
+	if err != nil {
+		terms = nil
+	}
+	type scored struct {
+		passage domain.SourcePassage
+		index   int
+		score   int
+		runes   int
+	}
+	byArticle := make(map[string][]scored, len(articleIDs))
+	for idx, p := range passages {
+		s := 0
+		lower := strings.ToLower(p.Text)
+		for _, term := range terms {
+			if strings.Contains(lower, strings.ToLower(term)) {
+				s += min(utf8.RuneCountInString(term), 12)
+			}
+		}
+		if idx == 0 || (idx > 0 && passages[idx-1].ArticleID != p.ArticleID) {
+			s += 8 // 保底优先保留每篇文章的导语段
+		}
+		byArticle[p.ArticleID] = append(byArticle[p.ArticleID], scored{
+			passage: p,
+			index:   idx,
+			score:   s,
+			runes:   utf8.RuneCountInString(p.Text),
+		})
+	}
+	for id := range byArticle {
+		slices.SortStableFunc(byArticle[id], func(a, b scored) int {
+			return cmp.Compare(b.score, a.score)
+		})
+	}
+	selected := make([]scored, 0, len(passages))
+	budget := maxChars
+	// 轮询每篇文章，确保每一篇选中文章都有原文片段进入上下文
+	for round := 0; budget > 0; round++ {
+		added := false
+		for _, id := range articleIDs {
+			list := byArticle[id]
+			if round >= len(list) {
+				continue
+			}
+			item := list[round]
+			if item.runes > budget && len(selected) >= len(articleIDs) {
+				continue
+			}
+			selected = append(selected, item)
+			budget -= item.runes
+			added = true
+		}
+		if !added {
+			break
+		}
+	}
+	slices.SortFunc(selected, func(a, b scored) int {
+		return cmp.Compare(a.index, b.index)
+	})
+	result := make([]domain.SourcePassage, len(selected))
+	for i, item := range selected {
+		result[i] = item.passage
+	}
+	return result
 }

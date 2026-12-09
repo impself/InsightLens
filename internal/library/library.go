@@ -44,6 +44,7 @@ func (l *Library) Configuration() (domain.Configuration, error) {
 		Ready: len(missing) == 0, Missing: missing, BaseURL: settings.BaseURL,
 		ModelName: settings.ModelName, DataDir: l.dataDir, MaxImages: settings.MaxImages,
 		MaxConcurrentImports: cap(l.tasks.imports), MaxConcurrentAnalyses: cap(l.tasks.analyses),
+		ChatContextCharacters: settings.ChatContextCharacters, ChatMaxOutputTokens: settings.ChatMaxOutputTokens,
 		AppVersion: "0.1.0",
 	}, nil
 }
@@ -153,13 +154,25 @@ func (l *Library) StartReadingCard(ctx context.Context, taskID, articleID string
 	return l.startReading(ctx, taskID, articleID, includeImages, "card")
 }
 
-func (l *Library) startReading(ctx context.Context, taskID, articleID string, includeImages bool, mode string) (domain.Task, error) {
+func (l *Library) loadModelSettings() (config.Config, error) {
 	settings, err := config.Load(l.envPath)
 	if err != nil {
-		return domain.Task{}, err
+		return config.Config{}, err
 	}
 	if missing := settings.Missing(); len(missing) > 0 {
-		return domain.Task{}, fmt.Errorf("请在 .env 中配置 %s，然后重新读取配置", strings.Join(missing, "、"))
+		return config.Config{}, fmt.Errorf("请在 .env 中配置 %s，然后重新读取配置", strings.Join(missing, "、"))
+	}
+	return settings, nil
+}
+
+func newModelClient(settings config.Config) (*model.Client, error) {
+	return model.New(&http.Client{Timeout: settings.RequestTimeout}, settings.BaseURL, settings.APIKey, settings.ModelName)
+}
+
+func (l *Library) startReading(ctx context.Context, taskID, articleID string, includeImages bool, mode string) (domain.Task, error) {
+	settings, err := l.loadModelSettings()
+	if err != nil {
+		return domain.Task{}, err
 	}
 	if strings.TrimSpace(articleID) == "" {
 		return domain.Task{}, fmt.Errorf("文章编号不能为空")
@@ -189,7 +202,7 @@ func (l *Library) analyzeArticle(ctx context.Context, taskID string, entry domai
 		return err
 	}
 	defer release()
-	client, err := model.New(&http.Client{Timeout: settings.RequestTimeout}, settings.BaseURL, settings.APIKey, settings.ModelName)
+	client, err := newModelClient(settings)
 	if err != nil {
 		return err
 	}

@@ -44,7 +44,13 @@ func expandSearchTerms(terms []string) ([]string, error) {
 		}
 	}
 	for _, term := range terms {
-		add(term)
+		trimmed := strings.TrimSpace(term)
+		if count := utf8.RuneCountInString(trimmed); count >= 2 && count <= 40 && !strings.ContainsAny(trimmed, "\r\n\t，。？！；：、,!?;:") {
+			add(trimmed)
+		}
+		for _, identifier := range extractTechnicalIdentifiers(trimmed) {
+			add(identifier)
+		}
 	}
 	for _, term := range terms {
 		for _, token := range tokenizer.segmenter.CutSearch(term, true) {
@@ -54,4 +60,35 @@ func expandSearchTerms(terms []string) ([]string, error) {
 		}
 	}
 	return result, nil
+}
+
+// extractTechnicalIdentifiers 从自然语言句子中提取带连接符的技术标识符（如 go.mod、context.WithCancel、MAX_IMAGES），
+// 避免中文分词按标点切碎完整的代码符号、配置名与文件名。
+func extractTechnicalIdentifiers(text string) []string {
+	isIdentBody := func(r rune) bool {
+		return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || strings.ContainsRune("._-/+#", r)
+	}
+	isAlphaNum := func(r rune) bool {
+		return (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
+	}
+	var identifiers []string
+	var current strings.Builder
+	flush := func() {
+		token := strings.TrimFunc(current.String(), func(r rune) bool { return !isAlphaNum(r) && r != '+' && r != '#' })
+		current.Reset()
+		if len(token) >= 2 && len(token) <= 40 && strings.IndexFunc(token, unicode.IsLetter) >= 0 {
+			identifiers = append(identifiers, token)
+		}
+	}
+	for _, r := range text {
+		if isIdentBody(r) {
+			current.WriteRune(r)
+		} else if current.Len() > 0 {
+			flush()
+		}
+	}
+	if current.Len() > 0 {
+		flush()
+	}
+	return identifiers
 }

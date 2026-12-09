@@ -82,14 +82,21 @@ func TestDecodeImageUsesActualPixels(t *testing.T) {
 func TestDecodeImageRejectsAnimation(t *testing.T) {
 	palette := color.Palette{color.Black, color.White}
 	first := image.NewPaletted(image.Rect(0, 0, 2, 2), palette)
+	var staticGIF bytes.Buffer
+	if err := gif.Encode(&staticGIF, first, nil); err != nil {
+		t.Fatal(err)
+	}
+	if mimeType, err := decodeImage(staticGIF.Bytes(), 4); err != nil || mimeType != "image/gif" {
+		t.Fatalf("单帧静态 GIF 校验失败：%q %v", mimeType, err)
+	}
 	second := image.NewPaletted(image.Rect(0, 0, 2, 2), palette)
 	second.SetColorIndex(1, 1, 1)
 	var encoded bytes.Buffer
 	if err := gif.EncodeAll(&encoded, &gif.GIF{Image: []*image.Paletted{first, second}, Delay: []int{10, 10}}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := decodeImage(encoded.Bytes(), 4); err == nil {
-		t.Fatal("多帧动画必须返回明确错误")
+	if _, err := decodeImage(encoded.Bytes(), 4); err == nil || !strings.Contains(err.Error(), "2 个动画帧") {
+		t.Fatalf("多帧动画必须返回明确帧数错误：%v", err)
 	}
 }
 

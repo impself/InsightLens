@@ -8,17 +8,30 @@ import (
 
 // ReadingPreferences 只记录用户明确填写的目标与已有知识。
 type ReadingPreferences struct {
-	Project   string `json:"project"`
-	Goal      string `json:"goal"`
-	Focus     string `json:"focus"`
-	Knowledge string `json:"knowledge"`
+	DisplayName string   `json:"displayName,omitempty"`
+	Background  string   `json:"background,omitempty"`
+	Interests   []string `json:"interests,omitempty"`
+	Depth       string   `json:"depth,omitempty"`
+	Project     string   `json:"project"`
+	Goal        string   `json:"goal"`
+	Focus       string   `json:"focus"`
+	Knowledge   string   `json:"knowledge"`
 }
 
 func (p ReadingPreferences) Validate() error {
-	for _, value := range []string{p.Project, p.Goal, p.Focus, p.Knowledge} {
+	for _, value := range []string{p.Project, p.Goal, p.Focus, p.Knowledge, p.Background} {
 		if utf8.RuneCountInString(value) > 1500 || strings.ContainsRune(value, 0) {
 			return fmt.Errorf("阅读设置的每个字段最多 1500 个字符，不能包含空字符")
 		}
+	}
+	if utf8.RuneCountInString(p.DisplayName) > 60 || strings.ContainsRune(p.DisplayName, 0) {
+		return fmt.Errorf("显示名称最多 60 个字符，不能包含空字符")
+	}
+	if p.Depth != "" && p.Depth != "beginner" && p.Depth != "practical" && p.Depth != "advanced" {
+		return fmt.Errorf("讲解方式需要选择按需解释、从基础解释、关注实现或深入原理")
+	}
+	if err := ValidateReadingTags(p.Interests, 12); err != nil {
+		return err
 	}
 	return nil
 }

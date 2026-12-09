@@ -69,6 +69,7 @@ type chatRequest struct {
 	Model          string        `json:"model"`
 	Messages       []chatMessage `json:"messages"`
 	Stream         bool          `json:"stream"`
+	MaxTokens      int           `json:"max_tokens,omitzero"`
 	ResponseFormat struct {
 		Type string `json:"type"`
 	} `json:"response_format"`
@@ -128,16 +129,10 @@ func New(client *http.Client, baseURL, apiKey, modelName string) (*Client, error
 	}
 	idleTimeout := time.Duration(0)
 	if client.Timeout > 0 {
-		// 响应头与每次读取分别限时，持续输出的分析由任务取消控制。
-		transport := http.DefaultTransport.(*http.Transport).Clone()
-		if t, ok := client.Transport.(*http.Transport); ok {
-			transport = t.Clone()
-		}
-		transport.ResponseHeaderTimeout = client.Timeout
+		// 响应头与每次流式读取分别限时，复用底层 Transport 连接池，持续输出由任务取消控制。
 		idleTimeout = client.Timeout
 		streamClient := *client
 		streamClient.Timeout = 0
-		streamClient.Transport = transport
 		client = &streamClient
 	}
 	return &Client{httpClient: client, endpoint: parsed.String(), apiKey: apiKey, modelName: strings.TrimSpace(modelName), idleTimeout: idleTimeout}, nil
@@ -222,8 +217,17 @@ func (c *Client) complete(ctx context.Context, payload chatRequest, onReasoning 
 	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 		return fmt.Errorf("模型 API 返回重定向，请在 BASE_URL 中配置最终 API 地址")
 	}
-	res, err := client.Do(req)
+	var res *http.Response
+	withIdleTimeout(c.idleTimeout, cancelStream, func() {
+		res, err = client.Do(req)
+	})
 	if err != nil {
+		if errors.Is(context.Cause(streamCtx), errStreamIdle) {
+			return "", fmt.Errorf("模型 %.0f 秒没有任何输出，连接已断开，请重试或换响应更快的模型", c.idleTimeout.Seconds())
+		}
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		return "", fmt.Errorf("远程模型请求失败：%s", c.redact(err.Error()))
 	}
 	defer res.Body.Close()
@@ -240,6 +244,22 @@ func (c *Client) complete(ctx context.Context, payload chatRequest, onReasoning 
 	return content, nil
 }
 
+func withIdleTimeout(timeout time.Duration, cancel context.CancelCauseFunc, work func()) {
+	if timeout <= 0 {
+		work()
+		return
+	}
+	finished := make(chan struct{})
+	timer := time.AfterFunc(timeout, func() {
+		cancel(errStreamIdle)
+		close(finished)
+	})
+	work()
+	if !timer.Stop() {
+		<-finished
+	}
+}
+
 // idleReader 为一次阻塞读取设置超时，并在返回前等待已启动的超时回调结束。
 type idleReader struct {
 	reader  io.Reader
@@ -247,16 +267,10 @@ type idleReader struct {
 	cancel  context.CancelCauseFunc
 }
 
-func (r *idleReader) Read(data []byte) (int, error) {
-	finished := make(chan struct{})
-	timer := time.AfterFunc(r.timeout, func() {
-		r.cancel(errStreamIdle)
-		close(finished)
+func (r *idleReader) Read(data []byte) (count int, err error) {
+	withIdleTimeout(r.timeout, r.cancel, func() {
+		count, err = r.reader.Read(data)
 	})
-	count, err := r.reader.Read(data)
-	if !timer.Stop() {
-		<-finished
-	}
 	return count, err
 }
 

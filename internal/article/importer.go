@@ -220,16 +220,22 @@ func (i *Importer) validateLimits() error {
 	return nil
 }
 
-// canonicalSourceURL 只接受 https://mp.weixin.qq.com/ 的完整文章地址，
+// CanonicalURL 只接受 https://mp.weixin.qq.com/ 的完整文章地址，
 // 去掉 fragment 后返回规范化 URL；这是唯一的合法导入来源。
+func CanonicalURL(sourceURL string) (string, error) {
+	return canonicalSourceURL(sourceURL)
+}
+
 func canonicalSourceURL(sourceURL string) (string, error) {
 	parsed, err := url.Parse(strings.TrimSpace(sourceURL))
 	if err != nil {
 		return "", fmt.Errorf("文章链接无效：%w", err)
 	}
-	if parsed.Scheme != "https" || parsed.Host != "mp.weixin.qq.com" || parsed.User != nil || parsed.Path == "" || parsed.Path == "/" {
+	if !strings.EqualFold(parsed.Scheme, "https") || !strings.EqualFold(parsed.Host, "mp.weixin.qq.com") || parsed.User != nil || parsed.Path == "" || parsed.Path == "/" {
 		return "", fmt.Errorf("请输入完整的 https://mp.weixin.qq.com/ 微信公众号文章链接")
 	}
+	parsed.Scheme = "https"
+	parsed.Host = "mp.weixin.qq.com"
 	parsed.Fragment = ""
 	return parsed.String(), nil
 }
@@ -353,12 +359,8 @@ func decodeImage(data []byte, maxPixels int) (string, error) {
 		return "", fmt.Errorf("图片尺寸 %d×%d 超过 %d pixels 限制", config.Width, config.Height, maxPixels)
 	}
 	if format == "gif" {
-		decoded, err := gif.DecodeAll(bytes.NewReader(data))
-		if err != nil {
-			return "", fmt.Errorf("无法解码 GIF 图片：%w", err)
-		}
-		if len(decoded.Image) != 1 {
-			return "", fmt.Errorf("GIF 包含 %d 个动画帧，当前图文接口分析要求静态图片", len(decoded.Image))
+		if err := validateSingleFrameGIF(data, maxPixels); err != nil {
+			return "", err
 		}
 	} else if _, _, err := image.Decode(bytes.NewReader(data)); err != nil {
 		return "", fmt.Errorf("无法完整解码图片：%w", err)
@@ -374,6 +376,84 @@ func decodeImage(data []byte, maxPixels int) (string, error) {
 		return "image/webp", nil
 	default:
 		return "", fmt.Errorf("图文接口不支持 %q 图片格式", format)
+	}
+}
+
+// validateSingleFrameGIF 先通过 GIF 块头统计帧数与单帧尺寸，确认只有单帧且尺寸合法后再做 LZW 像素解码，
+// 避免多帧动图在检查帧数前分配大量图像帧内存。
+func validateSingleFrameGIF(data []byte, maxPixels int) error {
+	if len(data) < 13 {
+		return fmt.Errorf("无法解码 GIF 图片：%w", io.ErrUnexpectedEOF)
+	}
+	pos := 13
+	if data[10]&0x80 != 0 {
+		pos += 3 * (1 << ((data[10] & 0x07) + 1))
+	}
+	skipSubBlocks := func() error {
+		for {
+			if pos >= len(data) {
+				return fmt.Errorf("无法解码 GIF 图片：%w", io.ErrUnexpectedEOF)
+			}
+			size := int(data[pos])
+			pos++
+			if size == 0 {
+				return nil
+			}
+			if pos+size > len(data) {
+				return fmt.Errorf("无法解码 GIF 图片：%w", io.ErrUnexpectedEOF)
+			}
+			pos += size
+		}
+	}
+	frames := 0
+	for {
+		if pos >= len(data) {
+			return fmt.Errorf("无法解码 GIF 图片：%w", io.ErrUnexpectedEOF)
+		}
+		block := data[pos]
+		pos++
+		switch block {
+		case 0x21:
+			if pos >= len(data) {
+				return fmt.Errorf("无法解码 GIF 图片：%w", io.ErrUnexpectedEOF)
+			}
+			pos++
+			if err := skipSubBlocks(); err != nil {
+				return err
+			}
+		case 0x2C:
+			if pos+9 > len(data) {
+				return fmt.Errorf("无法解码 GIF 图片：%w", io.ErrUnexpectedEOF)
+			}
+			width := int(data[pos+4]) | int(data[pos+5])<<8
+			height := int(data[pos+6]) | int(data[pos+7])<<8
+			fields := data[pos+8]
+			pos += 9
+			if width <= 0 || height <= 0 || int64(width)*int64(height) > int64(maxPixels) {
+				return fmt.Errorf("图片尺寸 %d×%d 超过 %d pixels 限制", width, height, maxPixels)
+			}
+			if fields&0x80 != 0 {
+				pos += 3 * (1 << ((fields & 0x07) + 1))
+			}
+			if pos >= len(data) {
+				return fmt.Errorf("无法解码 GIF 图片：%w", io.ErrUnexpectedEOF)
+			}
+			pos++
+			if err := skipSubBlocks(); err != nil {
+				return err
+			}
+			frames++
+		case 0x3B:
+			if frames != 1 {
+				return fmt.Errorf("GIF 包含 %d 个动画帧，当前图文接口分析要求静态图片", frames)
+			}
+			if _, err := gif.Decode(bytes.NewReader(data)); err != nil {
+				return fmt.Errorf("无法解码 GIF 图片：%w", err)
+			}
+			return nil
+		default:
+			return fmt.Errorf("无法解码 GIF 图片：无效块标识 0x%02x", block)
+		}
 	}
 }
 
@@ -420,8 +500,7 @@ func extractBlocks(root *html.Node) []domain.Block {
 	var imageBlocks func(*html.Node)
 	imageBlocks = func(node *html.Node) {
 		if node.Type == html.ElementNode && node.Data == "img" {
-			selection := goquery.NewDocumentFromNode(node).Selection
-			add("image", "图片 "+selection.AttrOr("data-insightlens-image-id", "")+" "+selection.AttrOr("alt", ""))
+			add("image", "图片 "+nodeAttr(node, "data-insightlens-image-id")+" "+nodeAttr(node, "alt"))
 			return
 		}
 		for child := node.FirstChild; child != nil; child = child.NextSibling {
@@ -451,7 +530,7 @@ func extractBlocks(root *html.Node) []domain.Block {
 			return
 		}
 		if kind != "" {
-			add(kind, goquery.NewDocumentFromNode(node).Text())
+			add(kind, nodeText(node))
 			imageBlocks(node)
 			return
 		}
@@ -463,4 +542,28 @@ func extractBlocks(root *html.Node) []domain.Block {
 		walk(child)
 	}
 	return blocks
+}
+
+func nodeAttr(node *html.Node, key string) string {
+	for _, attr := range node.Attr {
+		if attr.Key == key {
+			return attr.Val
+		}
+	}
+	return ""
+}
+
+func nodeText(node *html.Node) string {
+	var text strings.Builder
+	var collect func(*html.Node)
+	collect = func(current *html.Node) {
+		if current.Type == html.TextNode {
+			text.WriteString(current.Data)
+		}
+		for child := current.FirstChild; child != nil; child = child.NextSibling {
+			collect(child)
+		}
+	}
+	collect(node)
+	return text.String()
 }

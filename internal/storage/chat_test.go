@@ -69,12 +69,69 @@ func TestArticleChatsPersistIndependently(t *testing.T) {
 			t.Fatalf("文章对话没有独立保存：%v，%v", history, err)
 		}
 	}
+	memory := domain.ChatMemory{ArticleID: articles[0].ID, ContentHash: articles[0].ContentHash, SourceTurnID: turns[0].ID, Kind: "note", Text: "module insightlens"}
+	saved, err := store.SaveChatMemory(t.Context(), memory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved.Kind, saved.Text = "correction", "请按 go.mod 中的版本解释依赖。"
+	updated, err := store.SaveChatMemory(t.Context(), saved)
+	if err != nil || updated.ID != saved.ID || updated.CreatedAt != saved.CreatedAt {
+		t.Fatalf("编辑记忆没有保留来源与创建时间：%v", err)
+	}
+	invalidMemory := memory
+	invalidMemory.SourceTurnID = turns[1].ID
+	if _, err := store.SaveChatMemory(t.Context(), invalidMemory); err == nil {
+		t.Fatal("需要拒绝其他文章的记忆来源")
+	}
+	invalidMemory = memory
+	invalidMemory.ContentHash = "another-version"
+	if _, err := store.SaveChatMemory(t.Context(), invalidMemory); err == nil {
+		t.Fatal("需要拒绝其他文章版本的记忆")
+	}
+	if err := store.DeleteChatMemory(t.Context(), articles[1].ID, saved.ID); err == nil {
+		t.Fatal("需要拒绝通过其他文章删除记忆")
+	}
+	memories, err := store.ChatMemories(t.Context(), articles[1].ID)
+	if err != nil || len(memories) != 0 {
+		t.Fatalf("记忆影响了其他文章：%v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	store = nil
+	store, err = Open(t.Context(), directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memories, err = store.ChatMemories(t.Context(), articles[0].ID)
+	if err != nil || len(memories) != 1 || memories[0] != updated {
+		t.Fatalf("记忆没有在重新打开后保留：%v", err)
+	}
+	if err := store.DeleteChatMemory(t.Context(), articles[0].ID, saved.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.SaveChatMemory(t.Context(), memory); err != nil {
+		t.Fatal(err)
+	}
+	otherMemory := domain.ChatMemory{ArticleID: articles[1].ID, ContentHash: articles[1].ContentHash, SourceTurnID: turns[1].ID, Kind: "note", Text: articles[1].Title}
+	if _, err := store.SaveChatMemory(t.Context(), otherMemory); err != nil {
+		t.Fatal(err)
+	}
 	if err := store.ClearChat(t.Context(), articles[0].ID); err != nil {
 		t.Fatal(err)
 	}
 	history, err := store.ChatHistory(t.Context(), articles[0].ID)
 	if err != nil || len(history) != 0 {
 		t.Fatalf("对话没有清空：%v", err)
+	}
+	memories, err = store.ChatMemories(t.Context(), articles[0].ID)
+	if err != nil || len(memories) != 0 {
+		t.Fatalf("清空对话后关联记忆没有同时清除：%v", err)
+	}
+	memories, err = store.ChatMemories(t.Context(), articles[1].ID)
+	if err != nil || len(memories) != 1 {
+		t.Fatalf("清空对话影响了其他文章的记忆：%v", err)
 	}
 	history, err = store.ChatHistory(t.Context(), articles[1].ID)
 	if err != nil || len(history) != 1 {
@@ -86,5 +143,8 @@ func TestArticleChatsPersistIndependently(t *testing.T) {
 	var remaining int
 	if err := store.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM article_chat_turns").Scan(&remaining); err != nil || remaining != 0 {
 		t.Fatalf("删除文章后对话需要同时清除：%d，%v", remaining, err)
+	}
+	if err := store.db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM article_chat_memories").Scan(&remaining); err != nil || remaining != 0 {
+		t.Fatalf("删除文章后记忆需要同时清除：%d，%v", remaining, err)
 	}
 }

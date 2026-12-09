@@ -1,0 +1,172 @@
+/* ============================================================
+   墨壳纸页 · 设计令牌
+   世界：应用是一本打开的精装书——深墨书壳之内是暖纸内页，
+   判定以朱砂印章落定，交互沿靛青墨行走，鎏金只在壳上。
+   ============================================================ */
+:root {
+  font-family: var(--ui-font);
+  color: var(--ink);
+  background: var(--page);
+  font-size: 14px;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  -webkit-font-smoothing: antialiased;
+
+  /* —— 字体分层：UI 用黑体系；标题与正文阅读层用宋体系（书卷气的核心） —— */
+  --ui-font: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+  --reading-font: Georgia, "Source Han Serif SC", "Noto Serif SC", "SimSun", serif;
+  --display-font: Georgia, "Source Han Serif SC", "Noto Serif SC", "SimSun", serif;
+  --mono-font: "Cascadia Code", "Cascadia Mono", Consolas, ui-monospace, monospace;
+
+  /* —— 墨壳（书壳侧栏）：深靛墨，带一点蓝墨的冷 —— */
+  --shell: #1b1f2a;
+  --shell-raised: #242a3a;   /* 壳上悬浮层 */
+  --shell-sunken: #141822;   /* 壳上凹陷（搜索框） */
+  --shell-line: #323a4d;     /* 壳上分隔线 */
+  --shell-ink: #e2dcce;      /* 壳上主文字：暖白 */
+  --shell-muted: #9a937f;    /* 壳上次要文字：暖灰 */
+  --shell-faint: #6f6a58;    /* 壳上装饰性文字（不承载信息时可用） */
+
+  /* —— 鎏金：包边、品牌、选中态；只出现在壳上与选中标记 —— */
+  --gilt: #c09a58;
+  --gilt-bright: #d8b878;
+  --gilt-deep: #8a6c38;
+
+  /* —— 纸页：暖纸白三层 —— */
+  --page: #f1efe8;           /* 纸面：内容区底 */
+  --paper: #fbfaf7;          /* 纸卡 */
+  --paper-tint: #f4f1e8;     /* 纸上浅底（引用、代码、输入底） */
+  --paper-tint-2: #ece8dc;   /* 纸上悬浮底 */
+  --line: #dcd7c8;           /* 纸上边线 */
+  --line-soft: #e7e3d6;      /* 纸上浅边线 */
+
+  /* —— 墨字三级 —— */
+  --ink: #2d2e28;
+  --ink-strong: #232420;
+  --muted: #62604f;          /* 次要文字：纸上 ≥4.5:1 */
+  --muted-2: #6f6c5e;        /* 辅助文字：仍保持可读对比 */
+  --faint: #a29d8c;          /* 仅装饰与禁用态，不承载必读信息 */
+
+  /* —— 靛青：全部交互——链接、焦点、主操作、选中 —— */
+  --indigo: #2f4f86;
+  --indigo-deep: #25406f;
+  --indigo-ink: #35558e;     /* 正文中链接墨色 */
+  --indigo-tint: #e9ecf3;    /* 靛青浅底（选中、气泡） */
+  --indigo-tint-deep: #dde2ee;
+
+  /* —— 朱砂：印章与判定，专属「精读」与品牌标 —— */
+  --seal: #a93b32;
+  --seal-bright: #c2564a;
+  --seal-deep: #8c352c;
+  --seal-ink: #8a3a31;       /* 纸上朱砂文字（对比达标） */
+  --seal-tint: #f3e4de;
+
+  /* —— 青瓷：略读判定与就绪状态 —— */
+  --celadon: #4c6e60;
+  --celadon-tint: #e3ebe5;
+
+  /* —— 赭（危险/错误）：偏向橙棕的赭色，与朱砂印章在色相上分家 —— */
+  --danger: #a04a1a;
+  --danger-deep: #7d3a13;
+  --danger-tint: #f8ece1;
+  --danger-line: #ead2bd;
+
+  --focus: #2f4f86;
+
+  /* —— 派生墨阶：正文阅读层的油墨梯度（markdown 排文专用） —— */
+  --prose: #36372f;          /* 阅读正文 */
+  --prose-strong: #2c2d28;   /* h2 */
+  --prose-strong-2: #282923; /* h1 */
+  --prose-soft: #34352f;     /* h3–h6 */
+  --prose-bold: #30312c;     /* strong */
+  --prose-table: #4a4b45;    /* 表头 */
+  --prose-mute: #76776e;     /* 原文片段 */
+  --prose-quiet: #63645a;    /* 引文 */
+  --code-ink: #474841;       /* 代码块文字 */
+  --indigo-note: #5c6d8c;    /* 依据引文（蓝灰） */
+  --indigo-strong: #38568f;  /* 高亮片段文字 */
+  --indigo-slate: #42536e;   /* 依据标题 */
+  --indigo-soft: #4d5f80;    /* 空状态标题 */
+  --indigo-line: #a9b6d4;    /* 高亮片段边线 */
+  --link-underline: #b9b4a5; /* 正文链接下划线 */
+
+  /* —— 壳与纸面的派生层次 —— */
+  --shell-hover: #2a3040;      /* 壳上选中/悬浮底 */
+  --shell-ink-bright: #f0ead9; /* 壳上选中标题 */
+  --shell-focus-bg: #10141d;   /* 壳上搜索聚焦底 */
+  --paper-bright: #ffffff;     /* 输入底 */
+  --paper-warm: #fdfcf9;       /* 页脚底 */
+  --line-input: #d6d0c0;       /* 输入边线 */
+  --indigo-border: #8fa0c4;    /* 输入聚焦边线 */
+  --scrollbar-thumb: #d2ccbc;
+  --selection: #e6d9ba;
+  --warn-text: #96766c;        /* 配置帮助与缺失提示 */
+
+  /* —— 印章配方：壳上亮色章（深底提亮）与印章纸面色 —— */
+  --seal-paper: #f6efe3;       /* 朱砂印上的文字 */
+  --stamp-ink-deep: #f4c3b5;
+  --stamp-bg-skim: #3b4f46;
+  --stamp-ink-skim: #b4cfc1;
+  --stamp-bg-skip: #3a3a34;
+  --stamp-ink-skip: #b0a998;
+  --gilt-edge-end: #55431f;    /* 鎏金包边渐变的最暗端点 */
+  --reason-ink: #52534a;       /* 思考流文字 */
+  --on-ink: #ffffff;          /* 饱和墨面上的文字(主按钮、危险按钮) */
+  --disabled-bg: #d4cfc2;
+  --disabled-ink: #f9f7f1;
+
+  /* —— 兼容别名：既有页面沿用旧变量名 —— */
+  --accent: var(--indigo);
+  --accent-deep: var(--indigo-deep);
+  --accent-light: var(--indigo-tint);
+  --sidebar: var(--paper-tint);
+
+  /* —— 字号：固定刻度，工作界面不随视口流式缩放 —— */
+  --text-2xs: 10px;
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-base: 13px;
+  --text-md: 14px;
+  --text-lg: 16px;
+  --text-xl: 19px;
+  --text-2xl: 23px;
+  --text-3xl: 27px;
+
+  /* —— 间距节奏：小步紧、大步松 —— */
+  --gap-1: 4px;
+  --gap-2: 8px;
+  --gap-3: 12px;
+  --gap-4: 16px;
+  --gap-5: 20px;
+  --gap-6: 24px;
+  --gap-7: 32px;
+  --gap-8: 40px;
+
+  /* —— 纸上投影：偏移 + 柔影，模拟纸张叠放的轻重 —— */
+  --shadow-card: 0 1px 2px rgba(42, 36, 21, 0.05), 0 3px 12px rgba(42, 36, 21, 0.05);
+  --shadow-pop: 0 12px 40px rgba(20, 24, 34, 0.18);
+
+  --radius-s: 4px;
+  --radius-m: 6px;
+  --radius-l: 9px;
+
+  /* —— 落章动画：印泥按压的定影曲线 —— */
+  --ease-stamp: cubic-bezier(0.2, 1.4, 0.35, 1);
+}
+
+/* 思源宋体随包内置（OFL 许可）：本地桌面应用不依赖在线字体服务。
+   Georgia 仍负责拉丁字形与老式数字，宋体系负责 CJK。 */
+@font-face {
+  font-family: "Source Han Serif SC";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/SourceHanSerifSC-Regular.otf") format("opentype");
+}
+@font-face {
+  font-family: "Source Han Serif SC";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("/fonts/SourceHanSerifSC-SemiBold.otf") format("opentype");
+}

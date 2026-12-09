@@ -97,11 +97,14 @@ type Configuration struct {
 	MaxImages             int      `json:"maxImages"`
 	MaxConcurrentImports  int      `json:"maxConcurrentImports"`
 	MaxConcurrentAnalyses int      `json:"maxConcurrentAnalyses"`
+	ChatContextCharacters int      `json:"chatContextCharacters"`
+	ChatMaxOutputTokens   int      `json:"chatMaxOutputTokens"`
 	AppVersion            string   `json:"appVersion"`
 }
 
 // Task 是后台任务的当前状态；Seq 用于识别较早的状态通知。
 type Task struct {
+	TopicID   string `json:"topicId,omitempty"`
 	ResultID  string `json:"resultId"`
 	ID        string `json:"id"`
 	Kind      string `json:"kind"`

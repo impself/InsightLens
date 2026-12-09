@@ -13,6 +13,8 @@ import {
   ChevronRight,
   Copy,
   FileText,
+  FilePenLine,
+  FolderOpen,
   Image,
   House,
   Link,
@@ -28,12 +30,19 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  UserRound,
   X,
 } from "lucide-react";
 import Markdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Library } from "./library";
-import type { Analysis, Article, Category, Configuration, Entry, HistoryItem, ReadingPreferences } from "./library";
+import { errorMessage, Library } from "./library";
+import type { Analysis, Article, Category, ChatSelection, ChatTurn, Configuration, Entry, HistoryItem, PracticeRun, ReadingNote, ReadingPreferences } from "./library";
+import { SelectionAction } from "./SelectionAction";
+import { NotesWorkspace } from "./NotesWorkspace";
+import type { NoteSeed } from "./NotesWorkspace";
+import { ReaderProfile } from "./ReaderProfile";
+import { ArticleNotesPane } from "./ArticleNotesPane";
+import { TopicsPage } from "./TopicsPage";
 import { TaskList } from "./TaskList";
 import { LibraryHome } from "./LibraryHome";
 import { taskFinished, useTasks } from "./useTasks";
@@ -44,10 +53,11 @@ import { ReadingFeedback } from "./ReadingFeedback";
 import { ReadingAssessment } from "./ReadingAssessment";
 import { ResearchWorkspace } from "./ResearchWorkspace";
 import { ArticleAssistant } from "./ArticleAssistant";
+import { MultiArticleAssistant } from "./MultiArticleAssistant";
 
 type ReaderTab = "analysis" | "original";
-type WorkspaceView = "home" | "reader" | "import" | "research";
-const workspaceLabels: Record<WorkspaceView, string> = { home: "首页", reader: "文章阅读", import: "导入文章", research: "资料检索与比较" };
+type WorkspaceView = "home" | "reader" | "import" | "research" | "notes" | "profile" | "topics";
+const workspaceLabels: Record<WorkspaceView, string> = { home: "首页", reader: "文章阅读", import: "导入文章", research: "资料检索与比较", notes: "阅读笔记", profile: "个人画像", topics: "专题工作台" };
 
 const libraryCollections: LibraryCollection[] = ["all", "favorites", "unanalyzed", "unclassified"];
 const collectionIcons = { all: House, favorites: Bookmark, unanalyzed: Sparkles, unclassified: FileText };
@@ -58,11 +68,6 @@ const dateFormatter = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: 
 function formatDate(value: string) {
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : dateFormatter.format(date);
-}
-
-/** 把后端抛出的错误统一转成可展示文本 */
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /** 取最新一次分析（后端保证 analyses 按时间倒序） */
@@ -170,6 +175,8 @@ function ModelConfiguration({
           <div className="configuration-row"><span>服务地址</span><code>{configuration?.baseUrl || "尚未设置"}</code></div>
           <div className="configuration-row"><span>图片分析上限</span><strong>{configuration ? `${configuration.maxImages} 张 / 篇` : "读取中"}</strong></div>
           <div className="configuration-row"><span>同时执行上限</span><strong>{configuration ? `导入 ${configuration.maxConcurrentImports} 篇 / 分析 ${configuration.maxConcurrentAnalyses} 篇` : "读取中"}</strong></div>
+          <div className="configuration-row"><span>助手输入容量</span><strong>{configuration ? `${configuration.chatContextCharacters.toLocaleString()} 个字符` : "读取中"}</strong></div>
+          <div className="configuration-row"><span>助手输出上限</span><strong>{configuration ? `${configuration.chatMaxOutputTokens.toLocaleString()} token` : "读取中"}</strong></div>
           <div className="configuration-row"><span>本地资料目录</span><code>{configuration?.dataDir || "读取中"}</code></div>
           {configuration && !configuration.ready && <p className="configuration-help">请在 .env 中填写：<code>{configuration.missing.join("、")}</code></p>}
           {error && <p className="error-message" role="alert" data-testid="configuration-error">{error}</p>}
@@ -194,13 +201,25 @@ export default function App() {
   const [articleFilters, setArticleFilters] = useState(createArticleFilters);
   const [readerFocused, setReaderFocused] = useState(false);
   const [assistantOpen, setAssistantOpen] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [multiAgentOpen, setMultiAgentOpen] = useState(false);
+  const notesToggleRef = useRef<HTMLButtonElement>(null);
+  const noteDraftCache = useRef(new Map<string, ReadingNote>());
+  const practiceDraftCache = useRef(new Map<string, PracticeRun>());
+  const [topicID, setTopicID] = useState("");
+  const [topicReportID, setTopicReportID] = useState("");
+  const [noteSeed, setNoteSeed] = useState<{ articleID: string; seed: NoteSeed }>();
+  const [notebookNoteID, setNotebookNoteID] = useState("");
+  const [personalRevision, setPersonalRevision] = useState(0);
+  const [profileInsightID, setProfileInsightID] = useState("");
+  const [assistantSelection, setAssistantSelection] = useState<{ articleID: string; selection: ChatSelection }>();
   const assistantToggleRef = useRef<HTMLButtonElement>(null);
   const [readingSize, setReadingSize] = useState("standard");
   const [readingPreferences, setReadingPreferences] = useState<ReadingPreferences>({ project: "", goal: "", focus: "", knowledge: "" });
   const [selectedArticleIDs, setSelectedArticleIDs] = useState<string[]>([]);
   const [researchTaskID, setResearchTaskID] = useState("");
   const [researchReportID, setResearchReportID] = useState("");
-  const readerOrigin = useRef<"home" | "research">("home");
+  const readerOrigin = useRef<"home" | "research" | "notes" | "profile" | "topics">("home");
   const synchronizedResults = useRef(new Set<string>());
   const [url, setURL] = useState("");
   // 是否连同图片一起交给模型分析；默认关闭，纯文本分析更快
@@ -235,14 +254,14 @@ export default function App() {
   const synchronizedTasks = useRef(new Set<string>());
   const background = useTasks(setAppError);
   const analysis = entry?.analyses.find((item) => item.id === selectedAnalysisID) ?? newestAnalysis(entry);
-  const articleTasks = background.tasks.filter((task) => task.kind !== "chat" && task.articleId && task.articleId === entry?.article.id);
+  const articleTasks = background.tasks.filter((task) => task.kind !== "chat" && !task.topicId && task.articleId && task.articleId === entry?.article.id);
   const chatBusy = background.tasks.some((task) => task.kind === "chat" && task.articleId === entry?.article.id && !taskFinished(task));
   const relevantTasks = workspaceView === "research" ? background.tasks.filter((task) => task.id === researchTaskID) : articleTasks;
   const currentTask = relevantTasks.find((task) => !taskFinished(task)) ?? relevantTasks.at(-1);
   const busy = currentTask !== undefined && !taskFinished(currentTask);
   const reasoning = busy ? currentTask.reasoning : "";
   const interactionLocked = opening || deleting || loading || favoriting || categorizing;
-  const activeArticleIDs = new Set(background.tasks.filter((task) => task.kind !== "chat" && !taskFinished(task)).map((task) => task.articleId));
+  const activeArticleIDs = new Set(background.tasks.filter((task) => task.kind !== "chat" && !task.topicId && !taskFinished(task)).map((task) => task.articleId));
   const categoryLabels = new Map(categories.map((category) => [category.id, category.label]));
   const visibleHistory = history.filter((item) => `${item.title} ${item.author} ${item.reason} ${categoryLabels.get(item.classification.category) ?? ""} ${item.classification.tags.join(" ")}`.toLocaleLowerCase().includes(query.toLocaleLowerCase()));
   const ImportHeading = workspaceView === "import" ? "h1" : "h2";
@@ -277,9 +296,19 @@ export default function App() {
     function handleKeyDown(event: KeyboardEvent) {
       if (document.querySelector("dialog[open]")) return;
       if (event.key === "Escape") {
+        if (notesOpen) {
+          event.preventDefault();
+          closeNotes();
+          return;
+        }
         if (assistantOpen) {
           event.preventDefault();
           closeAssistant();
+          return;
+        }
+        if (multiAgentOpen) {
+          event.preventDefault();
+          setMultiAgentOpen(false);
           return;
         }
         setReaderFocused(false);
@@ -296,7 +325,7 @@ export default function App() {
     }
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [interactionLocked, workspaceView, assistantOpen]);
+  }, [interactionLocked, workspaceView, assistantOpen, notesOpen]);
 
   // 启动时读取资料；后台任务由 useTasks 独立订阅。
   useEffect(() => {
@@ -334,7 +363,7 @@ export default function App() {
   useEffect(() => {
     if (opening || favoriting || categorizing) return;
     for (const task of background.tasks) {
-      if (!task.articleId || task.kind === "chat") continue;
+      if (!task.articleId || task.kind === "chat" || task.topicId) continue;
       const revision = `${task.id}:${taskFinished(task) ? task.stage : "saved"}`;
       if (synchronizedTasks.current.has(revision)) continue;
       synchronizedTasks.current.add(revision);
@@ -398,17 +427,26 @@ export default function App() {
     }
   }
 
-  /** 提交后台导入任务；其余任务继续运行。 */
+  /** 提交后台导入任务（支持一次粘贴单条或多条空格/换行分隔的链接）；其余任务继续运行。 */
   function importArticle(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!url.trim() || interactionLocked) return;
+    const urls = url.trim().split(/[\s,，;；]+/).map((item) => item.trim()).filter(Boolean);
+    if (urls.length === 0) return;
     setActionError("");
     setDeleteConfirm(false);
     setSelectedBlock(null);
     viewVersion.current++;
-    selection.current = { articleID: "", taskID: background.submitImport(url.trim(), includeImages) };
-    setEntry(null);
-    setWorkspaceView("import");
+    if (urls.length === 1) {
+      selection.current = { articleID: "", taskID: background.submitImport(urls[0], includeImages) };
+      setEntry(null);
+      setWorkspaceView("import");
+    } else {
+      for (const itemURL of urls) {
+        background.submitImport(itemURL, includeImages);
+      }
+      selection.current = { articleID: "", taskID: "" };
+    }
     setURL("");
     setMobileHistory(false);
     setQuery("");
@@ -426,7 +464,7 @@ export default function App() {
   async function openEntry(id: string, blockID?: string) {
     if (interactionLocked) return;
     if (workspaceView === "home") libraryScroll.current = window.scrollY;
-    if (workspaceView !== "reader") readerOrigin.current = workspaceView === "research" ? "research" : "home";
+    if (workspaceView !== "reader") readerOrigin.current = workspaceView === "research" || workspaceView === "notes" || workspaceView === "profile" || workspaceView === "topics" ? workspaceView : "home";
     setReaderFocused(false);
     const view = ++viewVersion.current;
     const request = ++entryRequest.current;
@@ -599,7 +637,41 @@ export default function App() {
 
   function startResearch(question: string, ids: string[]) {
     setResearchReportID("");
-    setResearchTaskID(background.submitResearch(question, ids));
+    const id = background.submitResearch(question, ids);
+    setResearchTaskID(id);
+    return id;
+  }
+
+  function openMultiAgent(quickPrompt?: string) {
+    setMultiAgentOpen(true);
+    if (quickPrompt && configuration?.ready) {
+      const validSelected = selectedArticleIDs.filter((id) => history.some((item) => item.id === id));
+      if (validSelected.length >= 2) {
+        startResearch(quickPrompt, validSelected.slice(0, 12));
+      }
+    }
+  }
+
+  function batchGenerateCards(ids: string[]) {
+    if (interactionLocked) return;
+    setActionError("");
+    for (const id of ids) {
+      const item = history.find((article) => article.id === id);
+      if (item && !activeArticleIDs.has(id)) {
+        background.submitReadingCard({
+          id: item.id,
+          title: item.title,
+          author: item.author,
+          sourceUrl: item.sourceUrl,
+          publishedAt: "",
+          markdown: "",
+          blocks: [],
+          images: [],
+          contentHash: "",
+          createdAt: item.createdAt,
+        }, includeImages);
+      }
+    }
   }
 
   function newResearch() {
@@ -610,8 +682,56 @@ export default function App() {
 
   function returnFromReader() {
     if (readerOrigin.current === "research") openResearch();
+    else if (readerOrigin.current === "notes") openNotebook(notebookNoteID);
+    else if (readerOrigin.current === "profile") openPersonalProfile(profileInsightID);
+    else if (readerOrigin.current === "topics") openTopics(topicID, topicReportID);
     else goHome();
   }
+
+  function openNotebook(noteID = "") {
+    if (interactionLocked) return;
+    goHome();
+    setNotebookNoteID(noteID);
+    setWorkspaceView("notes");
+    window.scrollTo(0, 0);
+  }
+
+  function openPersonalProfile(insightID = "") {
+    if (interactionLocked) return;
+    goHome();
+    setProfileInsightID(insightID);
+    setWorkspaceView("profile");
+    window.scrollTo(0, 0);
+  }
+
+  function openTaskResult(id: string) {
+    const task = background.tasks.find((task) => task.id === id);
+    if (task?.kind === "profile") openPersonalProfile(task.resultId);
+    else if (task?.topicId) openTopics(task.topicId, task.resultId);
+    else openResearch(id);
+  }
+
+  function openTopics(id = "", reportID = "") {
+    if (interactionLocked) return;
+    goHome();
+    setTopicID(id); setTopicReportID(reportID);
+    setWorkspaceView("topics");
+    window.scrollTo(0, 0);
+  }
+
+  function showNotes(seed?: Omit<NoteSeed, "id">) {
+    if (!entry) return;
+    if (seed) setNoteSeed({ articleID: entry.article.id, seed: { ...seed, id: crypto.randomUUID() } });
+    setAssistantOpen(false);
+    setNotesOpen(true);
+  }
+
+  function closeNotes() {
+    setNotesOpen(false);
+    requestAnimationFrame(() => notesToggleRef.current?.focus());
+  }
+
+  function personalChanged() { setPersonalRevision((revision) => revision + 1); }
 
   async function pasteArticleURL() {
     try {
@@ -650,8 +770,10 @@ export default function App() {
     setTab(value);
   }
 
+  const rightPanelVisible = workspaceView === "reader" ? (assistantOpen || notesOpen) : multiAgentOpen;
+
   return (
-    <div className={`app-shell ${mobileHistory ? "history-visible" : ""} ${readerFocused && workspaceView === "reader" ? "reader-focused" : ""} ${assistantOpen && workspaceView === "reader" ? "assistant-visible" : ""}`}>
+    <div className={`app-shell ${mobileHistory ? "history-visible" : ""} ${readerFocused && workspaceView === "reader" ? "reader-focused" : ""} ${rightPanelVisible ? "assistant-visible" : ""}`}>
       <aside className="sidebar" aria-label="阅读历史">
         <div className="brand"><span className="brand-mark"><BookOpen size={20} strokeWidth={1.7} /></span><div><strong>InsightLens</strong><span>个人智能阅读馆</span></div></div>
         <nav className="library-navigation" aria-label="阅读馆导航">
@@ -660,8 +782,11 @@ export default function App() {
             const selected = workspaceView === "home" && articleFilters.collection === collection;
             return <button key={collection} className={`home-navigation ${selected ? "selected" : ""}`} data-testid={collection === "all" ? "home-navigation" : `navigate-${collection}`} onClick={() => openCollection(collection)} disabled={interactionLocked} aria-current={selected ? "page" : undefined}><Icon size={17} aria-hidden="true" />{collection === "all" ? "我的阅读馆" : collectionLabels[collection]}<span>{collectionItems(history, collection).length}</span></button>;
           })}
+          <button className={`home-navigation ${workspaceView === "research" ? "selected" : ""}`} data-testid="research-navigation" onClick={() => openResearch()} disabled={interactionLocked}><Search size={17} />资料检索与比较</button>
+          <button className={`home-navigation ${workspaceView === "notes" ? "selected" : ""}`} data-testid="notes-navigation" onClick={() => openNotebook()} disabled={interactionLocked}><FilePenLine size={17} />阅读笔记</button>
+          <button className={`home-navigation ${workspaceView === "profile" ? "selected" : ""}`} data-testid="profile-navigation" onClick={() => openPersonalProfile()} disabled={interactionLocked}><UserRound size={17} />个人画像</button>
+          <button className={`home-navigation ${workspaceView === "topics" ? "selected" : ""}`} data-testid="topics-navigation" onClick={() => openTopics()} disabled={interactionLocked}><FolderOpen size={17} />专题工作台</button>
         </nav>
-        <button className={`home-navigation ${workspaceView === "research" ? "selected" : ""}`} data-testid="research-navigation" onClick={() => openResearch()} disabled={interactionLocked}><Search size={17} />资料检索与比较</button>
         <button className="new-article-button" onClick={newArticle} disabled={interactionLocked}><Plus size={17} />导入文章<span>＋</span></button>
         <div className="history-heading"><span>阅读历史</span><span className="history-count">{history.length}</span></div>
         <label className="history-search"><Search size={15} aria-hidden="true" /><input data-testid="history-search" aria-label="搜索阅读历史" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索标题、作者或标签" />{query && <button aria-label="清除搜索" onClick={() => setQuery("")}><X size={13} /></button>}</label>
@@ -670,7 +795,7 @@ export default function App() {
             <button key={item.id} data-testid="article-item" className={`history-item ${entry?.article.id === item.id ? "selected" : ""}`} aria-current={entry?.article.id === item.id ? "page" : undefined} onClick={() => void openEntry(item.id)} disabled={interactionLocked}>
               <div className="history-item-top"><span>{item.author || "公众号文章"}</span><time>{formatDate(item.createdAt)}</time></div>
               <strong>{item.title}</strong>
-              <div className="history-item-bottom">{item.readingVerdict ? <span className={`verdict-label ${verdictClass(item.readingVerdict)}`}>{verdictLabel(item.readingVerdict)}</span> : <span className="pending-label">等待分析</span>}<span>{item.imageCount} 张图片</span>{item.favorited && <span className="history-favorite" title="已收藏"><BookmarkCheck size={12} aria-label="已收藏" /></span>}<ChevronRight size={12} /></div>
+              <div className="history-item-bottom">{item.readingVerdict ? <span className={`stamp ${verdictClass(item.readingVerdict)}`}>{verdictLabel(item.readingVerdict)}</span> : <span className="pending-label">等待分析</span>}<span>{item.imageCount} 张图片</span>{item.favorited && <span className="history-favorite" title="已收藏"><BookmarkCheck size={12} aria-label="已收藏" /></span>}<ChevronRight size={12} /></div>
             </button>
           )) : <div className="sidebar-empty" data-testid="empty-history"><FileText size={22} strokeWidth={1.4} /><p>{query ? "没有找到相关历史" : "还没有阅读记录"}</p><span>{query ? "试试文章标题或作者名称" : "导入的文章会保存在这里"}</span></div>}
         </nav>
@@ -681,22 +806,40 @@ export default function App() {
       </aside>
 
       <main className="main-panel">
-        <header className="topbar"><div className="topbar-location"><button className="history-toggle icon-button" onClick={() => setMobileHistory(!mobileHistory)} aria-label="显示阅读历史"><BookOpen size={17} /></button><button className="home-breadcrumb" data-testid="library-home-link" onClick={goHome} disabled={interactionLocked} aria-label="返回我的阅读馆">我的阅读馆</button><ChevronRight size={13} /><strong>{workspaceLabels[workspaceView]}</strong></div><span className={`model-status ${configuration?.ready ? "ready" : ""}`} data-testid="model-status"><i />{configuration?.ready ? configuration.modelName : loading ? "正在读取配置" : "AI 尚未配置"}</span></header>
+        <header className="topbar">
+          <div className="topbar-location"><button className="history-toggle icon-button" onClick={() => setMobileHistory(!mobileHistory)} aria-label="显示阅读历史"><BookOpen size={17} /></button><button className="home-breadcrumb" data-testid="library-home-link" onClick={goHome} disabled={interactionLocked} aria-label="返回我的阅读馆">我的阅读馆</button><ChevronRight size={13} /><strong>{workspaceLabels[workspaceView]}</strong></div>
+          <div className="topbar-right">
+            {workspaceView !== "reader" && (
+              <button
+                type="button"
+                className={`topbar-agent-toggle ${multiAgentOpen ? "active" : ""}`}
+                data-testid="toggle-multi-agent"
+                aria-expanded={multiAgentOpen}
+                aria-controls="multi-article-assistant"
+                onClick={() => setMultiAgentOpen((current) => !current)}
+              >
+                <Sparkles size={13} />
+                <span>多文与专题 Agent{selectedArticleIDs.length > 0 ? ` (${selectedArticleIDs.length})` : ""}</span>
+              </button>
+            )}
+            <span className={`model-status ${configuration?.ready ? "ready" : ""}`} data-testid="model-status"><i />{configuration?.ready ? configuration.modelName : loading ? "正在读取配置" : "AI 尚未配置"}</span>
+          </div>
+        </header>
         <div className="workspace">
           {(showImport || background.tasks.length > 0 || reasoning) && <section className={`import-section ${showImport ? "" : "reader-tasks"}`} aria-label={showImport ? "导入文章" : "后台处理"}>
             {showImport && <div className="import-entry">
-            <div className="section-title"><ImportHeading id="import-heading">导入微信公众号文章</ImportHeading><span className="source-type"><Link size={13} />微信公众号</span></div>
+            <div className="section-title"><ImportHeading id="import-heading">导入微信公众号文章</ImportHeading><span className="source-type"><Link size={13} />支持单篇或多条链接批量导入</span></div>
             <form className="import-form" onSubmit={(event) => void importArticle(event)}>
-              <label className="url-input"><Link size={18} aria-hidden="true" /><input ref={inputRef} data-testid="article-url" aria-label="微信公众号文章链接" value={url} onChange={(event) => setURL(event.target.value)} placeholder="粘贴微信公众号文章链接" disabled={interactionLocked} autoComplete="off" spellCheck={false} /></label>
+              <label className="url-input"><Link size={18} aria-hidden="true" /><input ref={inputRef} data-testid="article-url" aria-label="微信公众号文章链接" value={url} onChange={(event) => setURL(event.target.value)} placeholder="粘贴微信公众号文章链接（多条链接可用空格分格批量导入）" disabled={interactionLocked} autoComplete="off" spellCheck={false} /></label>
               <button className="primary-button" data-testid="import-article" type="submit" disabled={!url.trim() || interactionLocked}><ArrowDownToLine size={16} />{configuration?.ready ? "生成阅读卡" : "导入文章"}</button>
             </form>
-            <div className="import-helper"><button type="button" className="text-button" data-testid="paste-article-url" onClick={() => void pasteArticleURL()} disabled={interactionLocked}><Copy size={13} />从剪贴板读取链接</button><label className="image-toggle"><input type="checkbox" checked={includeImages} onChange={(event) => setIncludeImages(event.target.checked)} data-testid="include-images" /><span>分析图片（更慢）</span></label><span>保存原文并生成阅读卡，完整报告按需生成</span></div>
-            <p className="current-reading-goal">当前阅读目标：{readingPreferences.goal || "尚未设置，可在左下角设置中填写"}</p>
+            <div className="import-helper"><button type="button" className="text-button" data-testid="paste-article-url" onClick={() => void pasteArticleURL()} disabled={interactionLocked}><Copy size={13} />粘贴剪贴板链接</button><label className="image-toggle"><input type="checkbox" checked={includeImages} onChange={(event) => setIncludeImages(event.target.checked)} data-testid="include-images" /><span>同时分析图片</span></label></div>
+            {readingPreferences.goal && <p className="current-reading-goal">{readingPreferences.goal}</p>}
             </div>}
-            <TaskList tasks={background.tasks} onOpen={(id) => void openEntry(id)} onResult={openResearch} onCancel={(id) => void cancelTask(id)} onDismiss={background.dismiss} />
+            <TaskList tasks={background.tasks} onOpen={(id) => void openEntry(id)} onResult={openTaskResult} onCancel={(id) => void cancelTask(id)} onDismiss={background.dismiss} />
             {busy && reasoning && (
               <div className="reasoning-panel" data-testid="reasoning-panel" data-task-id={currentTask.id} role="status" aria-label="模型思考过程">
-                <div className="reasoning-heading"><BrainCircuit size={13} aria-hidden="true" /><span>模型思考过程</span><em>实时 · 不保存</em></div>
+                <div className="reasoning-heading"><BrainCircuit size={13} aria-hidden="true" /><span>AI 思考过程</span><em>实时</em></div>
                 <div
                   className="reasoning-stream"
                   ref={reasoningRef}
@@ -724,6 +867,9 @@ export default function App() {
             onOpenReference={(id, block) => void openEntry(id, block)}
             onBack={goHome}
           />}
+          {workspaceView === "notes" && <NotesWorkspace history={history} initialNoteID={notebookNoteID} draftCache={noteDraftCache.current} practiceDraftCache={practiceDraftCache.current} onSelectNote={setNotebookNoteID} onSource={(id, block) => void openEntry(id, block)} onChanged={personalChanged} onBack={goHome} />}
+          {workspaceView === "topics" && <TopicsPage key={topicID || "all-topics"} history={history} selectedID={topicID} initialReportID={topicReportID} revision={personalRevision} tasks={background.tasks} available={configuration?.ready ?? false} draftCache={noteDraftCache.current} practiceDraftCache={practiceDraftCache.current} onSelected={(id) => { setTopicID(id); setTopicReportID(""); }} onReportSelected={setTopicReportID} onSource={(id, block) => void openEntry(id, block)} onChanged={personalChanged} onQuestion={background.submitTopicQuestion} onNovelty={background.submitNovelty} onCancel={background.cancel} onBack={goHome} />}
+          {workspaceView === "profile" && <ReaderProfile categories={categories} revision={personalRevision} tasks={background.tasks} available={configuration?.ready ?? false} initialInsightID={profileInsightID} onGenerate={() => { background.submitReaderInsight(); }} onCancel={background.cancel} onPreferencesSaved={(preferences) => { setReadingPreferences(preferences); personalChanged(); }} onOpenArticle={(id) => void openEntry(id)} onOpenNote={openNotebook} onTopic={(category) => { openCollection(category ? "all" : "unclassified"); setArticleFilters((current) => ({ ...current, category })); }} onBack={goHome} />}
           {workspaceView === "home" && <LibraryHome
             history={history}
             categories={categories}
@@ -741,24 +887,27 @@ export default function App() {
             selectedIDs={selectedArticleIDs}
             onSelectionChange={setSelectedArticleIDs}
             onResearch={newResearch}
+            onOpenAgent={openMultiAgent}
+            onBatchCard={batchGenerateCards}
+            personalRevision={personalRevision}
+            onOpenNotes={() => openNotebook()}
+            onOpenProfile={() => openPersonalProfile()}
+            onOpenTopics={() => openTopics()}
           />}
           {(workspaceView === "reader" || workspaceView === "import") && (entry ? (
             <article className="reader" aria-busy={opening} data-reading-size={readingSize}>
               <header className="article-header">
-                <div className="article-eyebrow"><span><FileText size={14} />已保存到本地</span><span>{formatDate(entry.article.createdAt)}</span></div>
                 <h1 data-testid="article-title">{entry.article.title}</h1>
+                <div className="article-metadata"><span><FileText size={13} />已保存 {formatDate(entry.article.createdAt)}</span><i /><span>{entry.article.author || "作者未提供"}</span>{entry.article.publishedAt && <><i /> <span>{entry.article.publishedAt}</span></>}<i /><span><Image size={13} />{entry.article.images?.length ?? 0} 张图片</span><button className="text-button" data-testid="open-source" onClick={() => void openSource()}>打开原网页<ArrowUpRight size={13} /></button></div>
                 <div className="article-classification">
                   <label>主题<select data-testid="article-category" aria-label="文章主题分类" value={entry.classification.category} disabled={interactionLocked || busy} onChange={(event) => void setCategory(entry.article.id, event.target.value)}><option value="" disabled>未分类</option>{categories.map((category) => <option key={category.id} value={category.id}>{category.label}</option>)}</select></label>
                   {entry.classification.tags.map((tag) => <span className="article-tag" key={tag}>#{tag}</span>)}
                   <button className="text-button" data-testid="classify-current-article" disabled={interactionLocked || busy || !configuration?.ready} onClick={() => classifyArticles([entry.article.id])}><Sparkles size={13} />{entry.classification.category ? "重新智能分类" : "智能分类"}</button>
+                  {!analysis && <ReadingFeedback key={entry.article.id} articleID={entry.article.id} feedback={entry.feedback} onSaved={(feedback) => setEntry((current) => current?.article.id === entry.article.id ? { ...current, feedback } : current)} />}
                 </div>
-                <div className="article-metadata"><span>{entry.article.author || "作者未提供"}</span>{entry.article.publishedAt && <><i /> <span>{entry.article.publishedAt}</span></>}<i /><span><Image size={13} />{entry.article.images?.length ?? 0} 张图片</span><button className="text-button" data-testid="open-source" onClick={() => void openSource()}>打开原网页<ArrowUpRight size={13} /></button></div>
               </header>
 
-              {analysis && <section className="reading-verdict" aria-label="阅读建议"><div className={`verdict-symbol ${verdictClass(analysis.readingVerdict)}`}><BookOpen size={18} /></div><div><div className="verdict-title"><span>阅读建议</span><strong>{verdictLabel(analysis.readingVerdict)}</strong></div><p>{analysis.reason}</p></div><span className="verdict-source">基于文章内容</span></section>}
-
-              <ReadingFeedback key={entry.article.id} articleID={entry.article.id} feedback={entry.feedback} onSaved={(feedback) => setEntry((current) => current?.article.id === entry.article.id ? { ...current, feedback } : current)} />
-
+              {analysis && <section className="reading-verdict" aria-label="阅读建议"><div className={`verdict-symbol ${verdictClass(analysis.readingVerdict)}`} aria-hidden="true">{verdictLabel(analysis.readingVerdict)}</div><div><div className="verdict-title"><span>阅读建议</span><strong>{verdictLabel(analysis.readingVerdict)}</strong><ReadingFeedback key={entry.article.id} articleID={entry.article.id} feedback={entry.feedback} onSaved={(feedback) => setEntry((current) => current?.article.id === entry.article.id ? { ...current, feedback } : current)} /></div><p>{analysis.reason}</p></div></section>}
 
               <div className="reader-chrome">
               <div className="reader-toolbar">
@@ -775,9 +924,10 @@ export default function App() {
                 </div>
               </div>
               <div className="reading-controls">
-                <button className="text-button" data-testid="return-to-library" onClick={returnFromReader} disabled={interactionLocked}><ArrowLeft size={14} />{readerOrigin.current === "research" ? "返回资料检索" : "返回文章列表"}</button>
+                <button className="text-button" data-testid="return-to-library" onClick={returnFromReader} disabled={interactionLocked}><ArrowLeft size={14} />{{ home: "返回文章列表", research: "返回资料检索", notes: "返回阅读笔记", profile: "返回个人画像", topics: "返回学习专题" }[readerOrigin.current]}</button>
                 <div className="reading-preferences">
-                  <button ref={assistantToggleRef} className="text-button" data-testid="toggle-article-assistant" aria-expanded={assistantOpen} aria-controls="article-assistant" onClick={() => setAssistantOpen(!assistantOpen)}><MessageCircle size={14} />阅读助手</button>
+                  <button ref={assistantToggleRef} className="text-button" data-testid="toggle-article-assistant" aria-expanded={assistantOpen} aria-controls="article-assistant" onClick={() => { setNotesOpen(false); setAssistantOpen(!assistantOpen); }}><MessageCircle size={14} />阅读助手</button>
+                  <button ref={notesToggleRef} className="text-button" data-testid="toggle-article-notes" aria-expanded={notesOpen} aria-controls="article-notes" onClick={() => { setAssistantOpen(false); setNotesOpen(!notesOpen); }}><FilePenLine size={14} />文章笔记</button>
                   {entry.analyses.length > 1 && <label>报告<select data-testid="analysis-history" aria-label="选择历史报告" value={analysis?.id ?? ""} onChange={(event) => setSelectedAnalysisID(event.target.value)}>{entry.analyses.map((item) => <option key={item.id} value={item.id}>{item.mode === "card" ? "阅读卡" : "深入分析"} · {new Date(item.createdAt).toLocaleString("zh-CN")}</option>)}</select></label>}
                   {entry.article.images.length > 0 && <label className="image-toggle"><input type="checkbox" checked={includeImages} onChange={(event) => setIncludeImages(event.target.checked)} disabled={busy} data-testid="include-images-reader" />分析图片</label>}
                   <label>字号<select aria-label="正文字号" data-testid="reading-size" value={readingSize} onChange={(event) => setReadingSize(event.target.value)}><option value="small">较小</option><option value="standard">标准</option><option value="large">较大</option></select></label>
@@ -786,31 +936,64 @@ export default function App() {
               </div>
               </div>
 
-              {deleteConfirm && <div className="delete-confirm" role="alert"><span>删除这篇文章及其全部分析记录？</span><div><button className="text-button" onClick={() => setDeleteConfirm(false)} disabled={deleting}>保留文章</button><button className="danger-button" data-testid="confirm-delete" onClick={() => void deleteEntry()} disabled={interactionLocked}>{deleting ? "正在删除" : "确认删除"}</button></div></div>}
+              {deleteConfirm && <div className="delete-confirm" role="alert"><span>删除这篇文章及其分析、笔记、验证记录、对话和关联记忆？</span><div><button className="text-button" onClick={() => setDeleteConfirm(false)} disabled={deleting}>保留文章</button><button className="danger-button" data-testid="confirm-delete" onClick={() => void deleteEntry()} disabled={interactionLocked}>{deleting ? "正在删除" : "确认删除"}</button></div></div>}
 
               {tab === "analysis" && analysis && <ReadingAssessment analysis={analysis} />}
 
-              {tab === "analysis" ? analysis ? <div className="analysis-body" role="tabpanel" aria-label="内容分析"><div className="analysis-context"><span><Sparkles size={13} />{analysis.modelName}</span><span>已分析 {analysis.imagesAnalyzed} / {entry.article.images?.length ?? 0} 张图片</span><span>{formatDate(analysis.createdAt)}</span></div><ArticleMarkdown content={analysis.markdown} article={entry.article} onReference={viewReference} />{analysis.evidence?.length > 0 && <section className="evidence-section"><div className="evidence-heading"><Quote size={16} /><h3>原文依据</h3><span>{analysis.evidence.length} 处引用</span></div><p className="evidence-help">引用用于查看文章中的依据；外部事实未经联网核查。</p><div className="evidence-list">{analysis.evidence.map((evidence, index) => <button key={`${evidence.blockId}-${index}`} className="evidence-item" onClick={() => viewReference(evidence.blockId)}><span className="evidence-index">{String(index + 1).padStart(2, "0")}</span><div><blockquote>{evidence.quote}</blockquote><p>{evidence.note}</p></div><ArrowUpRight size={15} /></button>)}</div></section>}</div> : <div className="analysis-empty" role="tabpanel" aria-label="内容分析"><Sparkles size={27} strokeWidth={1.4} /><h3>原文已保存，等待内容分析</h3><p>分析将说明文章解决的问题、采用的方法，以及值得阅读的原因。</p>{configuration && !configuration.ready && <p className="missing-fields">缺少配置：<code>{configuration.missing.join("、")}</code></p>}<button className="secondary-button" onClick={() => void analyzeArticle()} disabled={busy}><Sparkles size={14} />分析文章</button></div> : <div className="original-body" role="tabpanel" aria-label="原文" data-testid="article-content"><ArticleMarkdown content={entry.article.markdown} article={entry.article} onReference={viewReference} />{entry.article.blocks?.length > 0 && <details className="source-fragments" open={selectedBlock !== null}><summary><Quote size={14} />原文引用位置<span>{entry.article.blocks.length} 个片段</span><ChevronDown size={14} /></summary><div>{entry.article.blocks.map((block, index) => <section id={`source-${block.id}`} key={block.id} className={`source-block ${selectedBlock === block.id ? "highlighted" : ""}`}><span>{String(index + 1).padStart(2, "0")}</span><p>{block.text}</p></section>)}</div></details>}</div>}
-              <footer className="reader-footer"><span>正文与图片保存在本机</span><span>{entry.analyses?.length ?? 0} 次分析记录</span></footer>
+              {tab === "analysis" ? analysis ? <div className="analysis-body" role="tabpanel" aria-label="内容分析"><div className="analysis-context"><span><Sparkles size={13} />{analysis.modelName}</span>{entry.article.images?.length > 0 && <span>含 {analysis.imagesAnalyzed} / {entry.article.images.length} 张图片</span>}<span>{formatDate(analysis.createdAt)}</span></div><ArticleMarkdown content={analysis.markdown} article={entry.article} onReference={viewReference} />{analysis.evidence?.length > 0 && <section className="evidence-section"><div className="evidence-heading"><Quote size={16} /><h3>原文依据</h3><span>{analysis.evidence.length} 处</span></div><div className="evidence-list">{analysis.evidence.map((evidence, index) => <button key={`${evidence.blockId}-${index}`} className="evidence-item" onClick={() => viewReference(evidence.blockId)}><span className="evidence-index">{String(index + 1).padStart(2, "0")}</span><div><blockquote>{evidence.quote}</blockquote><p>{evidence.note}</p></div><ArrowUpRight size={15} /></button>)}</div></section>}</div> : <div className="analysis-empty" role="tabpanel" aria-label="内容分析"><Sparkles size={27} strokeWidth={1.4} /><h3>尚未生成分析</h3><p>可以先生成简短阅读卡快速判断价值，或直接生成完整分析报告。</p>{configuration && !configuration.ready && <p className="missing-fields">需先在设置中配置：<code>{configuration.missing.join("、")}</code></p>}<button className="secondary-button" onClick={() => void analyzeArticle()} disabled={busy}><Sparkles size={14} />分析文章</button></div> : <div className="original-body" role="tabpanel" aria-label="原文" data-testid="article-content"><ArticleMarkdown content={entry.article.markdown} article={entry.article} onReference={viewReference} />{entry.article.blocks?.length > 0 && <details className="source-fragments" open={selectedBlock !== null}><summary><Quote size={14} />原文段落索引<span>{entry.article.blocks.length} 段</span><ChevronDown size={14} /></summary><div>{entry.article.blocks.map((block, index) => <section id={`source-${block.id}`} key={block.id} className={`source-block ${selectedBlock === block.id ? "highlighted" : ""}`}><span>{String(index + 1).padStart(2, "0")}</span><p>{block.text}</p></section>)}</div></details>}</div>}
+              {tab === "original" && <SelectionAction key={entry.article.id} article={entry.article} onSelect={(selection) => { setAssistantSelection({ articleID: entry.article.id, selection }); setNotesOpen(false); setAssistantOpen(true); }} onNote={(selection) => showNotes({ selection })} />}
             </article>
-          ) : <section className="welcome-empty" aria-label="开始阅读"><div className="reading-page-symbol"><BookOpen size={39} strokeWidth={1.2} /><span /></div><span className="empty-eyebrow">给阅读留一点判断的空间</span><h2>从一篇好文章开始</h2><p>粘贴文章链接，保存完整内容。<br />看清它解决什么问题、方法是否有用，再决定如何阅读。</p><div className="empty-capabilities"><span><FileText size={15} />原文与图片</span><span><Sparkles size={15} />阅读建议</span><span><Quote size={15} />原文依据</span></div><button className="text-button empty-start" onClick={() => inputRef.current?.focus()}>粘贴文章链接<ArrowUpRight size={14} /></button></section>)}
-
-          <footer className="workspace-footer"><span>InsightLens</span><span>本地收藏 · 远程 AI 分析</span></footer>
+          ) : <section className="welcome-empty" aria-label="开始阅读"><div className="reading-page-symbol"><BookOpen size={39} strokeWidth={1.2} /><span /></div><h2>从一篇好文章开始</h2><p>粘贴公众号文章链接，快速获取「精读 / 略读 / 跳过」建议与原文依据。</p><button className="text-button empty-start" onClick={() => inputRef.current?.focus()}>粘贴文章链接<ArrowUpRight size={14} /></button></section>)}
         </div>
         {mobileHistory && <button className="history-overlay" onClick={() => setMobileHistory(false)} aria-label="关闭阅读历史"><ArrowLeft size={18} /></button>}
       </main>
       {workspaceView === "reader" && entry && <ArticleAssistant
-        key={entry.article.id}
+        key={`assistant:${entry.article.id}`}
         article={entry.article}
         analysisID={tab === "analysis" ? analysis?.id ?? "" : ""}
         open={assistantOpen}
         available={configuration?.ready ?? false}
         tasks={background.tasks}
-        onSend={(question) => background.submitChat(entry.article, tab === "analysis" ? analysis?.id ?? "" : "", question)}
+        selection={assistantSelection?.articleID === entry.article.id ? assistantSelection.selection : undefined}
+        onSelectionChange={(selection) => setAssistantSelection(selection ? { articleID: entry.article.id, selection } : undefined)}
+        onSend={(question, selection) => background.submitChat(entry.article, tab === "analysis" ? analysis?.id ?? "" : "", question, selection)}
+        onSaveNote={(turn: ChatTurn) => showNotes({ turn })}
+        onOpenNotes={() => showNotes()}
         onCancel={background.cancel}
         onDismiss={background.dismiss}
         onReference={viewReference}
         onClose={closeAssistant}
+      />}
+      {workspaceView === "reader" && entry && <ArticleNotesPane
+        key={`notes:${entry.article.id}`}
+        article={entry.article}
+        open={notesOpen}
+        history={history}
+        seed={noteSeed?.articleID === entry.article.id ? noteSeed.seed : undefined}
+        draftCache={noteDraftCache.current}
+        practiceDraftCache={practiceDraftCache.current}
+        onSeedConsumed={() => setNoteSeed(undefined)}
+        onChanged={personalChanged}
+        onSource={(id, block) => { if (id === entry.article.id) { if (block) viewReference(block); else selectTab("original"); } else void openEntry(id, block); }}
+        onAssistant={() => { setNotesOpen(false); setAssistantOpen(true); }}
+        onClose={closeNotes}
+      />}
+      {workspaceView !== "reader" && <MultiArticleAssistant
+        open={multiAgentOpen}
+        available={configuration?.ready ?? false}
+        history={history}
+        selectedIDs={selectedArticleIDs.filter((id) => history.some((item) => item.id === id))}
+        onSelectionChange={setSelectedArticleIDs}
+        activeTopicID={workspaceView === "topics" ? topicID : undefined}
+        tasks={background.tasks}
+        revision={personalRevision}
+        onStartResearch={startResearch}
+        onStartTopicQuestion={background.submitTopicQuestion}
+        onCancel={background.cancel}
+        onOpenReference={(id, block) => void openEntry(id, block)}
+        onOpenTopic={(id) => openTopics(id)}
+        onTopicChanged={personalChanged}
+        onClose={() => setMultiAgentOpen(false)}
       />}
     </div>
   );

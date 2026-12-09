@@ -4,12 +4,9 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"strings"
 
-	"insightlens/internal/config"
 	"insightlens/internal/domain"
-	"insightlens/internal/model"
 )
 
 func (l *Library) Categories() []domain.Category { return domain.Categories() }
@@ -19,12 +16,9 @@ func (l *Library) StartClassification(ctx context.Context, taskID, articleID str
 	if strings.TrimSpace(articleID) == "" {
 		return domain.Task{}, fmt.Errorf("文章编号不能为空")
 	}
-	settings, err := config.Load(l.envPath)
+	settings, err := l.loadModelSettings()
 	if err != nil {
 		return domain.Task{}, err
-	}
-	if missing := settings.Missing(); len(missing) > 0 {
-		return domain.Task{}, fmt.Errorf("请在 .env 中配置 %s，然后重新读取配置", strings.Join(missing, "、"))
 	}
 	return l.tasks.start(ctx, domain.Task{ID: taskID, Kind: "classify", ArticleID: articleID}, func(taskCtx context.Context, taskID string) error {
 		entry, err := l.store.Get(taskCtx, articleID)
@@ -39,7 +33,7 @@ func (l *Library) StartClassification(ctx context.Context, taskID, articleID str
 			return err
 		}
 		defer release()
-		client, err := model.New(&http.Client{Timeout: settings.RequestTimeout}, settings.BaseURL, settings.APIKey, settings.ModelName)
+		client, err := newModelClient(settings)
 		if err != nil {
 			return err
 		}
@@ -57,12 +51,12 @@ func (l *Library) StartClassification(ctx context.Context, taskID, articleID str
 	})
 }
 
-// SetCategory 修改主题时保留标签，并保护正在使用文章的任务。
+// SetCategory 修改主题时保留标签，并保护正在修改文章分析或分类的任务。
 func (l *Library) SetCategory(ctx context.Context, articleID, category string) error {
 	l.tasks.mutex.Lock()
 	defer l.tasks.mutex.Unlock()
 	for _, task := range l.tasks.tasks {
-		if task.state.Kind != "chat" && task.state.ArticleID == articleID && !taskFinished(task.state) {
+		if task.articleClaim == articleID && !taskFinished(task.state) {
 			return fmt.Errorf("这篇文章仍有任务，请等待完成或取消后修改分类")
 		}
 	}

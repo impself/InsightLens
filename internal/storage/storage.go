@@ -95,7 +95,82 @@ CREATE TABLE IF NOT EXISTS article_chat_turns (
     document_json TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS chat_turns_article ON article_chat_turns(article_id, created_at);
-PRAGMA user_version = 5;
+CREATE TABLE IF NOT EXISTS article_chat_memories (
+    id TEXT PRIMARY KEY,
+    article_id TEXT NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+    content_hash TEXT NOT NULL,
+    source_turn_id TEXT NOT NULL REFERENCES article_chat_turns(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK(kind IN ('note', 'correction', 'mastered')),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    document_json TEXT NOT NULL,
+    UNIQUE(article_id, content_hash, source_turn_id, kind)
+);
+CREATE INDEX IF NOT EXISTS chat_memories_article ON article_chat_memories(article_id, content_hash);
+CREATE TABLE IF NOT EXISTS reading_notes (
+    id TEXT PRIMARY KEY,
+    article_id TEXT NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+    content_hash TEXT NOT NULL,
+    title TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('note', 'question', 'action')),
+    completed INTEGER NOT NULL CHECK(completed IN (0, 1)),
+    pinned INTEGER NOT NULL CHECK(pinned IN (0, 1)),
+    tags_json TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    document_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS reading_notes_article ON reading_notes(article_id, updated_at);
+CREATE TABLE IF NOT EXISTS article_reading_states (
+    article_id TEXT PRIMARY KEY REFERENCES articles(id) ON DELETE CASCADE,
+    status TEXT NOT NULL CHECK(status IN ('unread', 'reading', 'read', 'revisit')),
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS reader_insights (
+    id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    document_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS reading_topics (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    archived INTEGER NOT NULL CHECK(archived IN (0, 1)),
+    revision INTEGER NOT NULL,
+    updated_at TEXT NOT NULL,
+    document_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS topic_articles (
+    topic_id TEXT NOT NULL REFERENCES reading_topics(id) ON DELETE CASCADE,
+    article_id TEXT NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+    PRIMARY KEY(topic_id, article_id)
+);
+CREATE INDEX IF NOT EXISTS topic_articles_article ON topic_articles(article_id);
+CREATE TABLE IF NOT EXISTS topic_notes (
+    topic_id TEXT NOT NULL REFERENCES reading_topics(id) ON DELETE CASCADE,
+    note_id TEXT NOT NULL REFERENCES reading_notes(id) ON DELETE CASCADE,
+    PRIMARY KEY(topic_id, note_id)
+);
+CREATE INDEX IF NOT EXISTS topic_notes_note ON topic_notes(note_id);
+CREATE TABLE IF NOT EXISTS topic_reports (
+    id TEXT PRIMARY KEY,
+    topic_id TEXT NOT NULL REFERENCES reading_topics(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK(kind IN ('qa', 'novelty')),
+    article_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    document_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS topic_reports_topic ON topic_reports(topic_id, created_at);
+CREATE TABLE IF NOT EXISTS practice_runs (
+    id TEXT PRIMARY KEY,
+    note_id TEXT NOT NULL REFERENCES reading_notes(id) ON DELETE CASCADE,
+    status TEXT NOT NULL CHECK(status IN ('draft', 'running', 'verified', 'failed')),
+    revision INTEGER NOT NULL,
+    updated_at TEXT NOT NULL,
+    document_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS practice_runs_note ON practice_runs(note_id, updated_at);
+PRAGMA user_version = 8;
 `)
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("初始化文章数据库失败：%w", err), database.Close())

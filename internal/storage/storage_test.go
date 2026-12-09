@@ -99,7 +99,7 @@ func TestRealDatabasePersistsLocalSourceAcrossReopen(t *testing.T) {
 		t.Fatal("手动主题或标签未在重新分析及关闭重启后保留")
 	}
 	var version int
-	if err := reopened.db.QueryRowContext(t.Context(), "PRAGMA user_version").Scan(&version); err != nil || version != 5 {
+	if err := reopened.db.QueryRowContext(t.Context(), "PRAGMA user_version").Scan(&version); err != nil || version != 8 {
 		t.Fatalf("数据库版本无效：%d，%v", version, err)
 	}
 	tagItems, err := reopened.List(t.Context(), "sqlite")

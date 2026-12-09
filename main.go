@@ -10,12 +10,12 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
-	"net/url"
 	"os"
 	"strings"
 
 	"github.com/egoist/mygo"
 
+	"insightlens/internal/article"
 	"insightlens/internal/config"
 	"insightlens/internal/domain"
 	"insightlens/internal/library"
@@ -33,8 +33,7 @@ type Desktop struct{}
 
 func (*Desktop) ClipboardURL() (string, error) {
 	text := strings.TrimSpace(mygo.Clipboard.ReadText())
-	parsed, err := url.Parse(text)
-	if err != nil || parsed.Scheme != "https" || !strings.EqualFold(parsed.Hostname(), "mp.weixin.qq.com") || parsed.User != nil {
+	if _, err := article.CanonicalURL(text); err != nil {
 		return "", fmt.Errorf("剪贴板中需要包含一个完整的 HTTPS 微信公众号文章链接")
 	}
 	return text, nil

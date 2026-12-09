@@ -18,7 +18,7 @@ func (s *Store) SearchPassages(ctx context.Context, terms []string) (domain.Sour
 	rows, err := s.db.QueryContext(ctx, `WITH matches AS (
 SELECT a.id, a.content_hash, a.title, a.source_url,
 json_extract(b.value, '$.id') AS block_id, json_extract(b.value, '$.text') AS text,
-(SELECT COUNT(*) FROM json_each(?) t WHERE instr(lower(json_extract(b.value, '$.text')), lower(t.value)) > 0) AS score
+(SELECT COALESCE(SUM(MIN(length(t.value), 12)), 0) FROM json_each(?) t WHERE instr(lower(json_extract(b.value, '$.text')), lower(t.value)) > 0) AS score
 FROM articles a, json_each(a.document_json, '$.blocks') b
 ), ranked AS (
 SELECT *, ROW_NUMBER() OVER (PARTITION BY id ORDER BY score DESC, block_id) AS position,
@@ -95,10 +95,14 @@ func (s *Store) SaveResearch(ctx context.Context, report domain.ResearchReport) 
 		return fmt.Errorf("开始保存资料分析失败：%w", err)
 	}
 	defer transaction.Rollback()
+	checkedHashes := make(map[string]string, len(report.References))
 	for _, reference := range report.References {
-		var hash string
-		if err := transaction.QueryRowContext(ctx, "SELECT content_hash FROM articles WHERE id = ?", reference.ArticleID).Scan(&hash); err != nil {
-			return fmt.Errorf("检查资料分析引用失败：%w", err)
+		hash, checked := checkedHashes[reference.ArticleID]
+		if !checked {
+			if err := transaction.QueryRowContext(ctx, "SELECT content_hash FROM articles WHERE id = ?", reference.ArticleID).Scan(&hash); err != nil {
+				return fmt.Errorf("检查资料分析引用失败：%w", err)
+			}
+			checkedHashes[reference.ArticleID] = hash
 		}
 		if hash != reference.ContentHash {
 			return fmt.Errorf("资料分析引用的文章版本已经变化")

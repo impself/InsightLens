@@ -15,11 +15,15 @@ import (
 var researchInstruction string
 
 func (c *Client) completeJSON(ctx context.Context, instruction string, data any, onReasoning func(string)) (string, error) {
+	return c.completeJSONTokens(ctx, instruction, data, 0, onReasoning)
+}
+
+func (c *Client) completeJSONTokens(ctx context.Context, instruction string, data any, maxTokens int, onReasoning func(string)) (string, error) {
 	encoded, err := json.Marshal(data)
 	if err != nil {
 		return "", fmt.Errorf("编码资料请求失败：%w", err)
 	}
-	payload := chatRequest{Model: c.modelName, Stream: true, Messages: []chatMessage{
+	payload := chatRequest{Model: c.modelName, Stream: true, MaxTokens: maxTokens, Messages: []chatMessage{
 		{Role: "system", Content: instruction}, {Role: "user", Content: string(encoded)},
 	}}
 	payload.ResponseFormat.Type = "json_object"
@@ -75,13 +79,8 @@ func (c *Client) Research(ctx context.Context, kind, question string, passages [
 
 func parseResearch(content, kind string, passages []domain.SourcePassage, readingContext domain.ReadingContext) (domain.ResearchReport, error) {
 	var result struct {
-		Markdown   string `json:"markdown"`
-		References []struct {
-			ArticleID string `json:"articleId"`
-			BlockID   string `json:"blockId"`
-			Quote     string `json:"quote"`
-			Note      string `json:"note"`
-		} `json:"references"`
+		Markdown   string           `json:"markdown"`
+		References []topicReference `json:"references"`
 	}
 	if err := json.Unmarshal([]byte(content), &result, json.RejectUnknownMembers(true)); err != nil {
 		return domain.ResearchReport{}, fmt.Errorf("资料分析没有遵循规定的 JSON 结构")
@@ -92,37 +91,53 @@ func parseResearch(content, kind string, passages []domain.SourcePassage, readin
 	if strings.TrimSpace(result.Markdown) == "" || (len(result.References) == 0 && kind != "chat") || len(result.References) > 12 {
 		return domain.ResearchReport{}, fmt.Errorf("资料分析缺少正文或有效原文引用")
 	}
-	report := domain.ResearchReport{Markdown: result.Markdown, References: []domain.SourceReference{}, ReadingContext: readingContext}
+	references, err := validateReferences(result.References, kind, passages)
+	if err != nil {
+		return domain.ResearchReport{}, err
+	}
+	return domain.ResearchReport{Markdown: result.Markdown, References: references, ReadingContext: readingContext}, nil
+}
+
+func validateReferences(references []topicReference, kind string, passages []domain.SourcePassage) ([]domain.SourceReference, error) {
+	validated := make([]domain.SourceReference, 0, len(references))
 	inputs := make(map[[2]string]domain.SourcePassage, len(passages))
 	articles := make(map[string]bool)
 	for _, passage := range passages {
 		inputs[[2]string{passage.ArticleID, passage.BlockID}] = passage
 		articles[passage.ArticleID] = false
 	}
-	seen := make(map[[3]string]bool)
-	for index, reference := range result.References {
+	seen := make(map[[3]string]bool, len(references))
+	for index, reference := range references {
 		key := [2]string{reference.ArticleID, reference.BlockID}
 		passage, found := inputs[key]
 		quote := withoutWhitespace(reference.Quote)
 		citation := [3]string{reference.ArticleID, reference.BlockID, quote}
 		if !found {
-			return domain.ResearchReport{}, fmt.Errorf("第 %d 项资料引用没有对应的文章与片段", index+1)
+			return nil, fmt.Errorf("第 %d 项资料引用没有对应的文章与片段", index+1)
 		}
 		if seen[citation] {
-			return domain.ResearchReport{}, fmt.Errorf("第 %d 项资料引用重复使用相同引文", index+1)
+			return nil, fmt.Errorf("第 %d 项资料引用重复使用相同引文", index+1)
 		}
 		if quote == "" || strings.TrimSpace(reference.Note) == "" || !strings.Contains(withoutWhitespace(passage.Text), quote) {
-			return domain.ResearchReport{}, fmt.Errorf("第 %d 项资料引文与对应正文不匹配或缺少说明", index+1)
+			return nil, fmt.Errorf("第 %d 项资料引文与对应正文不匹配或缺少说明", index+1)
 		}
 		seen[citation], articles[reference.ArticleID] = true, true
-		report.References = append(report.References, domain.SourceReference{SourcePassage: passage, Quote: reference.Quote, Note: reference.Note})
+		validated = append(validated, domain.SourceReference{SourcePassage: passage, Quote: reference.Quote, Note: reference.Note})
 	}
 	if kind == "compare" {
+		referencedCount := 0
 		for _, referenced := range articles {
-			if !referenced {
-				return domain.ResearchReport{}, fmt.Errorf("文章比较没有为每篇文章提供原文依据")
+			if referenced {
+				referencedCount++
 			}
 		}
+		required := len(articles)
+		if required > 5 {
+			required = 3
+		}
+		if referencedCount < required {
+			return nil, fmt.Errorf("文章比较没有为每篇文章提供原文依据")
+		}
 	}
-	return report, nil
+	return validated, nil
 }

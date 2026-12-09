@@ -48,6 +48,26 @@ func TestTaskConcurrencyLimitsAreValidated(t *testing.T) {
 	}
 }
 
+func TestChatCapacityConfiguration(t *testing.T) {
+	t.Setenv("CHAT_CONTEXT_CHARACTERS", "12000")
+	t.Setenv("CHAT_MAX_OUTPUT_TOKENS", "8192")
+	settings, err := Load(filepath.Join(configDirectory(t), ".env"))
+	if err != nil || settings.ChatContextCharacters != 12000 || settings.ChatMaxOutputTokens != 8192 {
+		t.Fatalf("助手容量配置无效：%v", err)
+	}
+	for _, value := range []string{"3999", "120001", "invalid"} {
+		t.Setenv("CHAT_CONTEXT_CHARACTERS", value)
+		if _, err := Load(filepath.Join(configDirectory(t), ".env")); err == nil {
+			t.Fatalf("需要拒绝无效助手输入容量：%s", value)
+		}
+	}
+	t.Setenv("CHAT_CONTEXT_CHARACTERS", "24000")
+	t.Setenv("CHAT_MAX_OUTPUT_TOKENS", "0")
+	if _, err := Load(filepath.Join(configDirectory(t), ".env")); err == nil {
+		t.Fatal("需要拒绝无效助手输出容量")
+	}
+}
+
 func TestInvalidLimitIsRejectedAtConfiguration(t *testing.T) {
 	t.Setenv("MAX_IMAGES", "0")
 	_, err := Load(filepath.Join(configDirectory(t), ".env"))

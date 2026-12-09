@@ -1,39 +1,105 @@
-import { useEffect, useState } from "react";
-import { Library } from "./library";
+import { useEffect, useRef, useState } from "react";
+import { errorMessage, Library } from "./library";
 import type { ReadingFeedback as Feedback } from "./library";
 
+const feedbackLabels: Record<string, string> = {
+  useful: "对我有用",
+  not_useful: "帮助不大",
+  misjudged: "判断不准",
+  mastered: "已经掌握",
+};
+
 export function ReadingFeedback({ articleID, feedback, onSaved }: { articleID: string; feedback: Feedback; onSaved: (feedback: Feedback) => void }) {
+  const [open, setOpen] = useState(false);
   const [value, setValue] = useState(feedback.value);
   const [note, setNote] = useState(feedback.note);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
-  useEffect(() => { setValue(feedback.value); setNote(feedback.note); }, [articleID, feedback.value, feedback.note]);
+  const containerRef = useRef<HTMLDivElement | null>(null);
 
-  async function save() {
+  useEffect(() => {
+    setValue(feedback.value);
+    setNote(feedback.note);
+    setOpen(false);
+    setMessage("");
+    setError("");
+  }, [articleID, feedback.value, feedback.note]);
+
+  useEffect(() => {
+    if (!open) return;
+    function handlePointerDown(event: MouseEvent) {
+      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+        setOpen(false);
+      }
+    }
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setOpen(false);
+    }
+    document.addEventListener("mousedown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [open]);
+
+  async function save(nextValue = value, nextNote = note) {
     setSaving(true);
     setError("");
     setMessage("");
     try {
-      await Library.setReadingFeedback(articleID, { value, note });
-      onSaved({ value, note });
-      setMessage("反馈已保存，新的分析会参考你的说明");
+      await Library.setReadingFeedback(articleID, { value: nextValue, note: nextNote });
+      onSaved({ value: nextValue, note: nextNote });
+      setMessage("已保存");
+      setOpen(false);
     } catch (error) {
-      setError(error instanceof Error ? error.message : String(error));
+      setError(errorMessage(error));
     } finally {
       setSaving(false);
     }
   }
 
-  return <details className="reading-feedback" data-testid="reading-feedback">
-    <summary>记录阅读反馈<span>{feedback.value ? "已有反馈" : "尚未记录"}</span></summary>
-    <form onSubmit={(event) => { event.preventDefault(); void save(); }}>
-      <p>明确记录实际收益或判断问题，帮助以后的文章分析理解你的需要。</p>
-      <label>我的判断<select data-testid="reading-feedback-value" value={value} onChange={(event) => setValue(event.target.value)}><option value="">未选择</option><option value="useful">对我有用</option><option value="not_useful">当前没有帮助</option><option value="misjudged">分析判断不准确</option><option value="mastered">内容已经掌握</option></select></label>
-      <label>具体说明<textarea data-testid="reading-feedback-note" rows={2} maxLength={1000} value={note} onChange={(event) => setNote(event.target.value)} placeholder="哪些方法有用，或分析忽略了什么" /></label>
-      <button className="secondary-button" data-testid="save-reading-feedback" disabled={saving} type="submit">{saving ? "正在保存" : "保存反馈"}</button>
-      {message && <p role="status" data-testid="reading-feedback-saved">{message}</p>}
-      {error && <p role="alert" className="error-message">{error}</p>}
-    </form>
-  </details>;
+  return (
+    <div ref={containerRef} className="reading-feedback" data-testid="reading-feedback">
+      <button
+        type="button"
+        className={`reading-feedback-trigger ${feedback.value ? "has-value" : ""}`}
+        aria-expanded={open}
+        onClick={() => setOpen((current) => !current)}
+      >
+        {feedback.value ? `反馈：${feedbackLabels[feedback.value] || "已记录"}` : "反馈"}
+      </button>
+      {open && (
+        <form className="reading-feedback-popover" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+          <select
+            aria-label="判断反馈"
+            data-testid="reading-feedback-value"
+            value={value}
+            onChange={(event) => setValue(event.target.value)}
+          >
+            <option value="">评价本次判断…</option>
+            <option value="useful">对我有用</option>
+            <option value="not_useful">帮助不大</option>
+            <option value="misjudged">判断不准</option>
+            <option value="mastered">已经掌握</option>
+          </select>
+          <input
+            type="text"
+            aria-label="补充说明"
+            data-testid="reading-feedback-note"
+            maxLength={1000}
+            value={note}
+            onChange={(event) => setNote(event.target.value)}
+            placeholder="补充一句说明（选填）"
+          />
+          <button className="secondary-button" data-testid="save-reading-feedback" disabled={saving} type="submit">
+            {saving ? "保存中" : "保存"}
+          </button>
+          {message && <span role="status" data-testid="reading-feedback-saved">{message}</span>}
+          {error && <span role="alert" className="reading-feedback-error">{error}</span>}
+        </form>
+      )}
+    </div>
+  );
 }

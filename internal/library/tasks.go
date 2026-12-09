@@ -13,6 +13,8 @@ import (
 	"insightlens/internal/domain"
 )
 
+const maxFinishedTasks = 64
+
 type managedTask struct {
 	state        domain.Task
 	cancel       context.CancelFunc
@@ -70,13 +72,19 @@ func (m *taskManager) start(ctx context.Context, state domain.Task, work func(co
 		if taskFinished(existing.state) {
 			continue
 		}
+		if state.Kind == "profile" && existing.state.Kind == "profile" {
+			return domain.Task{}, fmt.Errorf("已有个人画像分析正在处理")
+		}
+		if state.TopicID != "" && existing.state.TopicID == state.TopicID {
+			return domain.Task{}, fmt.Errorf("这个专题已有分析请求，请等待完成或停止后继续")
+		}
 		if state.Kind == "import" && existing.state.Kind == "import" && existing.state.SourceURL == state.SourceURL {
 			return domain.Task{}, fmt.Errorf("这篇文章已有导入任务")
 		}
 		if state.Kind == "chat" && existing.state.Kind == "chat" && existing.state.ArticleID == state.ArticleID {
 			return domain.Task{}, fmt.Errorf("这篇文章已有阅读助手请求，请等待完成或停止后继续提问")
 		}
-		if state.Kind != "chat" && state.ArticleID != "" && existing.articleClaim == state.ArticleID {
+		if state.Kind != "chat" && state.Kind != "novelty" && state.ArticleID != "" && existing.articleClaim == state.ArticleID {
 			return domain.Task{}, fmt.Errorf("这篇文章已有分析或分类任务")
 		}
 	}
@@ -86,15 +94,16 @@ func (m *taskManager) start(ctx context.Context, state domain.Task, work func(co
 	state.Message = "等待执行"
 	state.Seq = 1
 	task := &managedTask{state: state, cancel: cancel, done: make(chan struct{}), articleClaim: state.ArticleID, startedAt: time.Now()}
-	if state.Kind == "chat" {
+	if state.Kind == "chat" || state.Kind == "novelty" {
 		// 对话读取文章，可与内容分析同时进行；同一文章的对话保持顺序。
 		task.articleClaim = ""
 	}
+	m.pruneFinishedLocked()
 	m.tasks[state.ID] = task
 	m.order = append(m.order, state.ID)
 	m.workers.Go(func() {
 		defer cancel()
-		slog.Info("任务已提交", "task_id", state.ID, "kind", state.Kind, "stage", state.Stage, "article_id", state.ArticleID)
+		slog.Info("任务已提交", "task_id", state.ID, "kind", state.Kind, "stage", state.Stage, "article_id", state.ArticleID, "topic_id", state.TopicID)
 		err := work(taskCtx, state.ID)
 		m.update(state.ID, func(current *domain.Task) {
 			task.err = err
@@ -123,7 +132,7 @@ func (m *taskManager) update(id string, change func(*domain.Task)) {
 	m.mutex.Unlock()
 	// 只记录阶段变化，文章信息更新和思考增量保持各自的数据通道。
 	if state.Stage != previousStage || state.Message != previousMessage {
-		attributes := []any{"task_id", state.ID, "kind", state.Kind, "stage", state.Stage, "article_id", state.ArticleID, "duration_ms", elapsed.Milliseconds()}
+		attributes := []any{"task_id", state.ID, "kind", state.Kind, "stage", state.Stage, "article_id", state.ArticleID, "topic_id", state.TopicID, "duration_ms", elapsed.Milliseconds()}
 		if state.Error != "" {
 			slog.Error(state.Message, append(attributes, "error", state.Error)...)
 		} else {
@@ -147,6 +156,29 @@ func (m *taskManager) list() []domain.Task {
 		states = append(states, m.tasks[id].state)
 	}
 	return states
+}
+
+func (m *taskManager) pruneFinishedLocked() {
+	finished := 0
+	for _, id := range m.order {
+		if taskFinished(m.tasks[id].state) {
+			finished++
+		}
+	}
+	if finished <= maxFinishedTasks {
+		return
+	}
+	toRemove := finished - maxFinishedTasks
+	remaining := make([]string, 0, len(m.order)-toRemove)
+	for _, id := range m.order {
+		if toRemove > 0 && taskFinished(m.tasks[id].state) {
+			delete(m.tasks, id)
+			toRemove--
+			continue
+		}
+		remaining = append(remaining, id)
+	}
+	m.order = remaining
 }
 
 // acquire 使用独立容量控制下载和模型请求；等待期间可以取消任务。
